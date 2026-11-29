@@ -176,25 +176,18 @@ def scale_interval(t_start, duration, side, demand_scale=1.0, demand_peak_config
 
     return peak_end + duration / demand_scale
 
-def create_demand_peak_config(options):
-    if options is None: return None
-    if all(k in options.keys() for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}):
-        return {k: options[k] for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}}
-    return None
 # ------------------------------------------------------------------- конфигурация
 
 def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
-    if isinstance(demand_config, (int, float)):
-        demand_config = {"demand_scale": demand_config}
     peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
-    supplied = [demand_config.get(key) is not None for key in peak_keys]
+    supplied = [options.get(key) is not None for key in peak_keys]
     if any(supplied):
         if not all(supplied):
             raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
-        if demand_config["peak_approach"] not in scenario.SIDES:
+        if options["peak_approach"] not in scenario.SIDES:
             raise ValueError("Недопустимое значение peak_approach")
-        start, end, multiplier = (demand_config[key] for key in
+        start, end, multiplier = (options[key] for key in
                                   ("peak_start", "peak_end", "peak_multiplier"))
         if not all(isinstance(value, (int, float)) and math.isfinite(value)
                    for value in (start, end, multiplier)):
@@ -203,11 +196,13 @@ def _config_for(seed, plan, demand_scale, options=None):
             raise ValueError("Требуется 0 <= peak_start < peak_end")
         if not 0.5 <= multiplier <= 1.5:
             raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
+        demand_peak_config = {k: options[k] for k in supplied}
+    else: demand_peak_config = None
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
     if not getattr(scenario, "COUNT_CONFLICTS", False):
         raise ValueError("Для сравнения нужна COUNT_CONFLICTS = True")
-    if not (0.5 <= demand_config["demand_scale"] <= 1.5):
+    if not (0.5 <= demand_scale <= 1.5):
         raise ValueError("demand_scale должен быть от 0.5 до 1.5")
     config = SimpleNamespace(
         **{name: value for name, value in vars(scenario).items() if not name.startswith("__")}
@@ -219,7 +214,6 @@ def _config_for(seed, plan, demand_scale, options=None):
     config.CLEARANCE = plan.clearance
     config.DEMAND_LOG_LIMIT = None   # по умолчанию журнал хранит только 900 последних записей
     # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
-    demand_peak_config = create_demand_peak_config(options)
     config.ARRIVALS = {
         side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_scale, demand_peak_config))
         for side, generate in scenario.ARRIVALS.items()
@@ -230,8 +224,8 @@ def _config_for(seed, plan, demand_scale, options=None):
     return config
 
 
-def make_config(seed, ns_green=None, cycle=None, demand_config={"demand_scale": 1.0}, ew_green=None, clearance=None):
-    return _config_for(seed, make_plan(cycle, ns_green, ew_green, clearance), demand_config)
+def make_config(seed, ns_green=None, cycle=None, demand_scale=1.0, ew_green=None, clearance=None):
+    return _config_for(seed, make_plan(cycle, ns_green, ew_green, clearance), demand_scale)
 
 
 # ----------------------------------------------------------------- единичный прогон
