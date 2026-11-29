@@ -63,8 +63,9 @@ _METRIC_KEYS = (
 )
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
+OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
 SUMMARY_GROUP_KEYS = ("plan_id", "phase_scheme", "controller", "physics",
-                      "demand_scale", "T", "W", "peak_start", "peak_approach", "peak_end", "peak_multiplier")
+                      "demand_scale", "T", "W") + OPTION_KEYS
 # Агрегируются все числовые показатели; ненаписанные пока остаются пустыми.
 SUMMARY_METRICS = tuple(k for k in _METRIC_KEYS
                         if k not in ("objective_value", "conflicts_by_phase"))
@@ -263,6 +264,10 @@ def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
              timeseries=False, demand_log=False):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
     plan = as_plan(plan)
+    if options:
+        extra_keys = [k for k in options.keys() if k not in OPTION_KEYS]
+        if extra_keys:
+            raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
     config = _config_for(seed, plan, demand_scale, options)
