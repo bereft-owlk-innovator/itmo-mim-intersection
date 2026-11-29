@@ -181,7 +181,7 @@ def scale_interval(t_start, duration, side, demand_scale=1.0, demand_peak_config
 def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
-    supplied = [options.get(key) is not None for key in peak_keys]
+    supplied = [getattr(options, key, None) is not None for key in peak_keys]
     if any(supplied):
         if not all(supplied):
             raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
@@ -196,7 +196,7 @@ def _config_for(seed, plan, demand_scale, options=None):
             raise ValueError("Требуется 0 <= peak_start < peak_end")
         if not 0.5 <= multiplier <= 1.5:
             raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
-        demand_peak_config = {k: options[k] for k in supplied}
+        demand_peak_config = {k: options.get(k) for k in supplied}
     else: demand_peak_config = None
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
