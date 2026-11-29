@@ -64,7 +64,7 @@ _METRIC_KEYS = (
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
 SUMMARY_GROUP_KEYS = ("plan_id", "phase_scheme", "controller", "physics",
-                      "demand_scale", "T", "W")
+                      "demand_scale", "T", "W", "peak_start", "peak_approach", "peak_end", "peak_multiplier")
 # Агрегируются все числовые показатели; ненаписанные пока остаются пустыми.
 SUMMARY_METRICS = tuple(k for k in _METRIC_KEYS
                         if k not in ("objective_value", "conflicts_by_phase"))
@@ -162,24 +162,28 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
     return plans
 
 
-def scale_interval(t_start, duration, side, demand_config):
-    demand_scale = demand_config["demand_scale"]
-    if t_start is None or not all(k in demand_config.keys() for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}) or side != demand_config["peak_approach"]: return duration / demand_scale
+def scale_interval(t_start, duration, side, demand_scale=1.0, demand_peak_config=None):
+    if t_start is None or demand_peak_config is None or side != demand_peak_config["peak_approach"]: return duration / demand_scale
 
-    peak_start = max(0, demand_config["peak_start"] - t_start)
-    peak_end = max(0, demand_config["peak_end"] - t_start)
-    peak_multiplier = demand_config["peak_multiplier"]
+    peak_start = max(0, demand_peak_config["peak_start"] - t_start)
+    peak_end = max(0, demand_peak_config["peak_end"] - t_start)
+    peak_multiplier = demand_peak_config["peak_multiplier"]
 
     if duration <= peak_start * demand_scale: return duration / demand_scale
     duration -= peak_start * demand_scale
     if duration <= (peak_end - peak_start) * demand_scale * peak_multiplier: return peak_start + duration / demand_scale / peak_multiplier
     duration -= (peak_end - peak_start) * demand_scale * peak_multiplier
-    
+
     return peak_end + duration / demand_scale
 
+def create_demand_peak_config(options):
+    if options is None: return None
+    if all(k in options.keys() for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}):
+        return {k: options[k] for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}}
+    return None
 # ------------------------------------------------------------------- конфигурация
 
-def _config_for(seed, plan, demand_config):
+def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     if isinstance(demand_config, (int, float)):
         demand_config = {"demand_scale": demand_config}
@@ -215,8 +219,9 @@ def _config_for(seed, plan, demand_config):
     config.CLEARANCE = plan.clearance
     config.DEMAND_LOG_LIMIT = None   # по умолчанию журнал хранит только 900 последних записей
     # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
+    demand_peak_config = create_demand_peak_config(options)
     config.ARRIVALS = {
-        side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_config))
+        side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_scale, demand_peak_config))
         for side, generate in scenario.ARRIVALS.items()
     }
     # Исходная функция scenario.green читает параметры из файла. Для пакетных
@@ -260,16 +265,15 @@ def _counters(sim):
                            conflicts=sim.conflicts, delay=sim.total_delay)
 
 
-def simulate(plan, seed, T, W, demand_config=1.0, options=None, *,
+def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
              timeseries=False, demand_log=False):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
-    if isinstance(demand_config, (int, float)): demand_config={"demand_scale": demand_config}
     plan = as_plan(plan)
     if options:
         raise ValueError(f"Параметры options пока не поддерживаются: {sorted(options)}")
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
-    config = _config_for(seed, plan, demand_config)
+    config = _config_for(seed, plan, demand_scale, options)
     sim = Simulation(config, config.INITIAL_CONNECTIONS)
 
     start = _counters(sim)                       # состояние на t = 0, если W == 0
@@ -290,7 +294,7 @@ def simulate(plan, seed, T, W, demand_config=1.0, options=None, *,
     row = dict.fromkeys(_RUN_ONCE_RESULT_KEYS)
     row.update(
         run_id=f"{plan.plan_id}-seed-{seed}", plan_id=plan.plan_id, seed=seed, T=T, W=W,
-        **demand_config, cycle=plan.cycle, clearance=plan.clearance,
+        demand_scale=demand_scale, cycle=plan.cycle, clearance=plan.clearance,
         ns_green=plan.ns_green, ew_green=plan.ew_green,
         generated=generated, completed=completed, remaining=generated - completed,
         mean_queue_after_warmup=round(sum(observed) / len(observed), 6),
@@ -309,9 +313,9 @@ def simulate(plan, seed, T, W, demand_config=1.0, options=None, *,
     return RunOutput(row, rows, list(sim.demand_log) if demand_log else None)
 
 
-def run_once(plan, seed, T, W, demand_config, options) -> dict:
+def run_once(plan, seed, T, W, demand_scale, options) -> dict:
     """Один прогон одного плана с одним SEED; показатели считаются на [W, T]."""
-    return simulate(plan, seed, T, W, demand_config, options).row
+    return simulate(plan, seed, T, W, demand_scale, options).row
 
 
 # ------------------------------------------------------------------ серии прогонов
@@ -330,7 +334,7 @@ def _run_task(task):
     return index, simulate(*args, **kwargs)
 
 
-def run_batch(plans, seeds, T, W, demand_config=1.0, options=None, *, workers=1,
+def run_batch(plans, seeds, T, W, demand_scale=1.0, options=None, *, workers=1,
               timeseries=False, demand_log=False, progress=None):
     """Все пары (план, SEED); результаты в порядке «план, затем SEED» при любом workers.
 
@@ -340,13 +344,13 @@ def run_batch(plans, seeds, T, W, demand_config=1.0, options=None, *, workers=1,
     plans = [as_plan(p) for p in plans]
     seeds = _check_seeds(seeds)
     tasks = [(i * len(seeds) + j,
-              (plan, seed, T, W, demand_config, options),
+              (plan, seed, T, W, demand_scale, options),
               {"timeseries": timeseries, "demand_log": demand_log and i == 0})
              for i, plan in enumerate(plans) for j, seed in enumerate(seeds)]
     if not tasks:
         raise ValueError("Нужен хотя бы один план")
     _check_run_args(seeds[0], T, W)              # ошибки параметров — до запуска процессов
-    _config_for(seeds[0], plans[0], demand_config)
+    _config_for(seeds[0], plans[0], demand_scale)
     workers = (os.cpu_count() or 1) if workers is None else workers
     workers = max(1, min(workers, len(tasks)))
 
@@ -369,14 +373,14 @@ def run_batch(plans, seeds, T, W, demand_config=1.0, options=None, *, workers=1,
     return outputs
 
 
-def evaluate(plan, seeds, *, T=3600, W=300, demand_config={"demand_scale": 1.0}, options=None, workers=1):
+def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=1):
     """Строки run_once для плана — по одной на SEED, в порядке seeds. Для скриптов З4–З6."""
-    return [o.row for o in run_batch([plan], seeds, T, W, demand_config, options, workers=workers)]
+    return [o.row for o in run_batch([plan], seeds, T, W, demand_scale, options, workers=workers)]
 
 
-def evaluate_grid(plans, seeds, *, T=3600, W=300, demand_config={"demand_scale": 1.0}, options=None, workers=None):
+def evaluate_grid(plans, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=None):
     """Как evaluate для набора планов; плоский список строк, порядок «план, затем SEED»."""
-    return [o.row for o in run_batch(plans, seeds, T, W, demand_config, options, workers=workers)]
+    return [o.row for o in run_batch(plans, seeds, T, W, demand_scale, options, workers=workers)]
 
 
 # ------------------------------------------------------------------------- сводка
@@ -588,8 +592,8 @@ def main(argv=None):
                  [make_plan(a.cycle, a.ns_green, a.ew_green, a.clearance)])
         _check_seeds(seeds)
         started = time.perf_counter()
-        outputs = run_batch(plans, seeds, a.seconds, a.warmup, 
-                            {k: getattr(a, k) for k in {"demand_scale", "peak_start", "peak_approach", "peak_end", "peak_multiplier"}},
+        outputs = run_batch(plans, seeds, a.seconds, a.warmup, a.demand_scale,
+                            {k: getattr(a, k) for k in {"peak_start", "peak_approach", "peak_end", "peak_multiplier"}},
                             workers=a.workers, timeseries=a.timeseries is not None,
                             demand_log=not a.no_demand_log, progress=_progress)
     except ValueError as exc:
