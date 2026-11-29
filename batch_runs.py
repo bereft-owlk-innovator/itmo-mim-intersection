@@ -263,8 +263,6 @@ def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
              timeseries=False, demand_log=False):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
     plan = as_plan(plan)
-    if options:
-        raise ValueError(f"Параметры options пока не поддерживаются: {sorted(options)}")
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
     config = _config_for(seed, plan, demand_scale, options)
