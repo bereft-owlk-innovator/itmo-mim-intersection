@@ -127,6 +127,8 @@ class Simulation:
         self.next_arrival = {s: self.interval(s, self.time) for s in SIDES}
         self.generated = self.completed = self.conflicts = 0
         self.total_delay = self.total_travel = 0.0
+        # Завершившие поездку: (въезд, момент появления, задержка); только при config.RECORD_FINISHED.
+        self.finished = []
         self.contact_pairs = set()
         self.colliding = set()
         self.history = deque(maxlen=900)
@@ -264,6 +266,8 @@ class Simulation:
                 if getattr(cfg, "COLLECT_STATS", False):
                     self.total_delay += car.delay
                     self.total_travel += self.time-car.born
+                    if getattr(cfg, "RECORD_FINISHED", False):
+                        self.finished.append((car.side, car.born, car.delay))
                 self.cars.remove(car)
         # Учебный критерий конфликта: расстояние между центрами < 15.
         crossing = [(c, self.position(c)[0]) for c in self.cars if c.stage == "crossing"] if getattr(cfg, "COUNT_CONFLICTS", False) else []
