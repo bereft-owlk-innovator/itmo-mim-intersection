@@ -38,6 +38,7 @@ MIN_HORIZON, MAX_HORIZON = (
     3600,
 )  # границы горизонта для CLI; API принимает 1..MAX_HORIZON
 MIN_GREEN = 6
+DELAY_TAIL_SEC = 300  # P95 и задержки по въездам: машины, появившиеся на [W, T − 300]
 RESULTS_DIR = Path("results")
 
 # Сетка задания 4: CYCLE 30..120 с шагом 10, доля зелёного NS 0,30..0,70 с шагом 0,05
@@ -89,9 +90,21 @@ _METRIC_KEYS = (
     "mean_delay_E_sec",
     "mean_delay_S_sec",
     "mean_delay_W_sec",
+    "accumulated_delay_N_machine_sec",
+    "accumulated_delay_E_machine_sec",
+    "accumulated_delay_S_machine_sec",
+    "accumulated_delay_W_machine_sec",
     "delay_p95_sec",
     "queue_mean_last_quarter",
     "queue_mean_second_quarter",
+    "queue_mean_last_quarter_N",
+    "queue_mean_last_quarter_E",
+    "queue_mean_last_quarter_S",
+    "queue_mean_last_quarter_W",
+    "queue_mean_second_quarter_N",
+    "queue_mean_second_quarter_E",
+    "queue_mean_second_quarter_S",
+    "queue_mean_second_quarter_W",
     "objective_value",
     "webster_cycle_sec",
     "webster_lost_time_sec",
@@ -280,6 +293,7 @@ def _config_for(seed, plan, demand_scale):
         }
     )
     config.SEED = seed
+    config.RECORD_FINISHED = True  # нужен для задержек по въездам и P95
     config.CYCLE = plan.cycle
     config.NS_GREEN = plan.ns_green
     config.EW_GREEN = plan.ew_green
@@ -344,6 +358,51 @@ def _counters(sim):
     )
 
 
+def _round_or_none(x):
+    return None if x is None else round(x, 6)
+
+
+def percentile(values, q):
+    """Перцентиль q (0..100) с линейной интерполяцией: x[⌊h⌋] + (h − ⌊h⌋)(x[⌊h⌋+1] − x[⌊h⌋]), h = (n − 1)q/100."""
+    if not values:
+        return None
+    xs = sorted(values)
+    h = (len(xs) - 1) * q / 100
+    low = math.floor(h)
+    high = min(low + 1, len(xs) - 1)
+    return xs[low] + (h - low) * (xs[high] - xs[low])
+
+
+def _selected_delays(sim, T, W):
+    """(въезд, задержка) автомобилей, появившихся на [W, T − DELAY_TAIL_SEC].
+
+    Задержка — как в модели: ожидание до въезда в схему плюс Σ dt·(1 − v/v_max).
+    У завершивших берётся итоговая задержка, у находящихся в схеме — накопленная к T,
+    у ещё не въехавших — T − t_появления.
+    """
+    born_to = T - DELAY_TAIL_SEC
+    selected = [(side, delay) for side, born, delay in sim.finished if W <= born <= born_to]
+    selected += [(c.side, c.delay) for c in sim.cars if W <= c.born <= born_to]
+    selected += [
+        (side, T - c.born)
+        for side, cars in sim.pending.items()
+        for c in cars
+        if W <= c.born <= born_to
+    ]
+    return selected
+
+
+def _quarter_means(series, T, k):
+    """Средняя очередь по секундным отсчётам t из (T(k−1)/4, Tk/4]: суммарная и по въездам."""
+    queues = [q for t, _, q in series if T * (k - 1) < 4 * t <= T * k]
+    result = {"total": None, **dict.fromkeys(SIDES)}
+    if queues:
+        result["total"] = round(sum(sum(q.values()) for q in queues) / len(queues), 6)
+        for side in SIDES:
+            result[side] = round(sum(q[side] for q in queues) / len(queues), 6)
+    return result
+
+
 def simulate(
     plan,
     seed,
@@ -365,20 +424,27 @@ def simulate(
     sim = Simulation(config, config.INITIAL_CONNECTIONS)
 
     start = _counters(sim)  # состояние на t = 0, если W == 0
+    initial_queue = _queues(sim)
     series = []  # секундные отсчёты (t, суммарная и по въездам)
-    waiting_steps = 0
+    waiting_steps = dict.fromkeys(SIDES, 0)
     for step in range(1, T * STEPS_PER_SECOND + 1):
         sim.step(DT)
+        sampled = step > W * STEPS_PER_SECOND or step % STEPS_PER_SECOND == 0
+        queue = _queues(sim) if sampled else None
         if step > W * STEPS_PER_SECOND:
-            waiting_steps += sum(_queues(sim).values())
+            for side in SIDES:
+                waiting_steps[side] += queue[side]
         if step == W * STEPS_PER_SECOND:
             start = _counters(sim)  # всё, что накоплено до W, из показателей вычитается
         if step % STEPS_PER_SECOND == 0:
-            queue = _queues(sim)
             series.append((step // STEPS_PER_SECOND, sum(queue.values()), queue))
     end = _counters(sim)
 
-    observed = ([0] if W == 0 else []) + [total for t, total, _ in series if t >= W]
+    observed = ([initial_queue] if W == 0 else []) + [q for t, _, q in series if t >= W]
+    observed_totals = [sum(q.values()) for q in observed]
+    delays = _selected_delays(sim, T, W)
+    quarter_second = _quarter_means(series, T, 2)
+    quarter_last = _quarter_means(series, T, 4)
     generated = end.generated - start.generated
     completed = end.completed - start.completed
     conflicts = end.conflicts - start.conflicts
@@ -397,10 +463,13 @@ def simulate(
         generated=generated,
         completed=completed,
         remaining=generated - completed,
-        mean_queue_after_warmup=round(sum(observed) / len(observed), 6),
-        max_queue_after_warmup=max(observed),
+        mean_queue_after_warmup=round(sum(observed_totals) / len(observed), 6),
+        max_queue_after_warmup=max(observed_totals),
         final_queue=series[-1][1],
-        accumulated_delay_machine_sec=round(waiting_steps * DT, 6),
+        accumulated_delay_machine_sec=round(sum(waiting_steps.values()) * DT, 6),
+        delay_p95_sec=_round_or_none(percentile([d for _, d in delays], 95)),
+        queue_mean_second_quarter=quarter_second["total"],
+        queue_mean_last_quarter=quarter_last["total"],
         delay_completed_sec=(
             round((end.delay - start.delay) / completed, 6) if completed else None
         ),
@@ -410,6 +479,17 @@ def simulate(
         if completed
         else None,
     )
+    for side in SIDES:
+        side_queue = [q[side] for q in observed]
+        side_delays = [d for s, d in delays if s == side]
+        row[f"mean_queue_{side}"] = round(sum(side_queue) / len(side_queue), 6)
+        row[f"max_queue_{side}"] = max(side_queue)
+        row[f"mean_delay_{side}_sec"] = _round_or_none(
+            sum(side_delays) / len(side_delays) if side_delays else None
+        )
+        row[f"accumulated_delay_{side}_machine_sec"] = round(waiting_steps[side] * DT, 6)
+        row[f"queue_mean_second_quarter_{side}"] = quarter_second[side]
+        row[f"queue_mean_last_quarter_{side}"] = quarter_last[side]
     rows = None
     if timeseries:
         rows = [
@@ -574,7 +654,8 @@ def summarize(rows):
         out["notes"] = (
             f"seeds={_format_seeds([r['seed'] for r in members])}; "
             f"cycle={first['cycle']}; ns_green={first['ns_green']}; "
-            f"ew_green={first['ew_green']}; clearance={first['clearance']}"
+            f"ew_green={first['ew_green']}; clearance={first['clearance']}; "
+            f"delay_sample=born in [W, T-{DELAY_TAIL_SEC}], unfinished at T"
         )
         result.append(out)
     return result
