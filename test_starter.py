@@ -42,7 +42,13 @@ class StarterChecks(unittest.TestCase):
             mean_queue_N mean_queue_E mean_queue_S mean_queue_W
             max_queue_N max_queue_E max_queue_S max_queue_W
             mean_delay_N_sec mean_delay_E_sec mean_delay_S_sec mean_delay_W_sec
+            accumulated_delay_N_machine_sec accumulated_delay_E_machine_sec
+            accumulated_delay_S_machine_sec accumulated_delay_W_machine_sec
             delay_p95_sec queue_mean_last_quarter queue_mean_second_quarter
+            queue_mean_last_quarter_N queue_mean_last_quarter_E
+            queue_mean_last_quarter_S queue_mean_last_quarter_W
+            queue_mean_second_quarter_N queue_mean_second_quarter_E
+            queue_mean_second_quarter_S queue_mean_second_quarter_W
             objective_value webster_cycle_sec webster_lost_time_sec
             webster_flow_ratio conflicts_by_phase peak_max_queue
             peak_recovery_time_sec adaptive_green_extensions
@@ -55,6 +61,15 @@ class StarterChecks(unittest.TestCase):
             ew_green generated completed remaining mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
             accumulated_delay_machine_sec
+            mean_queue_N mean_queue_E mean_queue_S mean_queue_W
+            max_queue_N max_queue_E max_queue_S max_queue_W
+            accumulated_delay_N_machine_sec accumulated_delay_E_machine_sec
+            accumulated_delay_S_machine_sec accumulated_delay_W_machine_sec
+            queue_mean_last_quarter queue_mean_second_quarter
+            queue_mean_last_quarter_N queue_mean_last_quarter_E
+            queue_mean_last_quarter_S queue_mean_last_quarter_W
+            queue_mean_second_quarter_N queue_mean_second_quarter_E
+            queue_mean_second_quarter_S queue_mean_second_quarter_W
             flow_completed_per_hour conflicts conflicts_per_100_completed""".split()
         for key in implemented:
             self.assertIsNotNone(result[key], key)
@@ -214,6 +229,70 @@ class BatchRunChecks(unittest.TestCase):
         self.assertEqual(out.row["final_queue"], series[-1]["queue"])
         self.assertIsNone(simulate(None, 7, 60, 10, 1.0).timeseries)
 
+    def test_per_approach_metrics_sum_to_totals(self):
+        out = simulate(None, 7, 120, 20, 1.0, timeseries=True)
+        row, series = out.row, out.timeseries
+        for total, part in [
+            ("mean_queue_after_warmup", "mean_queue_{}"),
+            ("accumulated_delay_machine_sec", "accumulated_delay_{}_machine_sec"),
+            ("queue_mean_second_quarter", "queue_mean_second_quarter_{}"),
+            ("queue_mean_last_quarter", "queue_mean_last_quarter_{}"),
+        ]:
+            self.assertAlmostEqual(
+                row[total], sum(row[part.format(s)] for s in "NESW"), 4, total
+            )
+        for s in "NESW":
+            observed = [r[f"queue_{s}"] for r in series if r["t"] >= 20]
+            self.assertAlmostEqual(row[f"mean_queue_{s}"], sum(observed) / len(observed), 5)
+            self.assertEqual(row[f"max_queue_{s}"], max(observed))
+        # T = 120: вторая четверть — t = 31..60, последняя — t = 91..120
+        for key, lo, hi in [("second", 31, 60), ("last", 91, 120)]:
+            part = [r["queue"] for r in series if lo <= r["t"] <= hi]
+            self.assertAlmostEqual(
+                row[f"queue_mean_{key}_quarter"], sum(part) / len(part), 5
+            )
+
+    def test_delay_metrics_use_selection_rule(self):
+        # [W, T - 300] = [10, 100]; незавершённые берутся с задержкой на момент T
+        def step_with_known_cars(sim, dt):
+            sim.time += dt
+            if sim.generated == 0:
+                sim.generated = 7
+                sim.finished = [
+                    ("N", 20.0, 10.0),
+                    ("N", 50.0, 20.0),
+                    ("E", 100.0, 4.0),
+                    ("E", 5.0, 99.0),  # до W
+                    ("N", 101.0, 500.0),  # позже T - 300
+                ]
+                sim.cars.append(
+                    Car(id=6, side="S", turn="straight", born=60.0, delay=6.0, speed=9)
+                )
+                sim.cars.append(
+                    Car(id=7, side="S", turn="straight", born=150.0, delay=77.0, speed=9)
+                )
+                sim.pending["W"].append(Car(id=8, side="W", turn="left", born=80.0))
+
+        with patch.object(Simulation, "step", step_with_known_cars):
+            result = run_once(None, 7, 400, 10, 1.0, {})
+        self.assertAlmostEqual(result["mean_delay_N_sec"], 15.0)
+        self.assertAlmostEqual(result["mean_delay_E_sec"], 4.0)
+        self.assertAlmostEqual(result["mean_delay_S_sec"], 6.0)
+        self.assertAlmostEqual(result["mean_delay_W_sec"], 320.0)  # 400 - 80
+        # выборка 4, 6, 10, 20, 320: h = 0.95 * 4 = 3.8 -> 20 + 0.8 * (320 - 20)
+        self.assertAlmostEqual(result["delay_p95_sec"], 260.0)
+
+    def test_delay_metrics_are_empty_without_selected_cars(self):
+        result = run_once(None, 7, 60, 10, 1.0, {})  # T - 300 < W
+        for key in ["delay_p95_sec"] + [f"mean_delay_{s}_sec" for s in "NESW"]:
+            self.assertIsNone(result[key], key)
+
+    def test_percentile(self):
+        self.assertIsNone(batch_runs.percentile([], 95))
+        self.assertEqual(batch_runs.percentile([5], 95), 5)
+        self.assertAlmostEqual(batch_runs.percentile(range(1, 102), 95), 96)
+        self.assertAlmostEqual(batch_runs.percentile([4, 1], 50), 2.5)
+
     def test_run_arguments_are_validated(self):
         for kwargs in (
             {"T": 60, "W": 60},
@@ -353,6 +432,16 @@ class BatchRunChecks(unittest.TestCase):
         with patch.object(Simulation, "step", step_with_waiting_cars):
             for warmup, expected_delay in [(0, 4.0), (1, 2.0)]:
                 with self.subTest(warmup=warmup):
+                    # N — ожидающая машина, E — медленная машина в схеме
+                    self.assertEqual(
+                        {
+                            s: run_once(None, 7, 2, warmup, 1.0, {})[
+                                f"accumulated_delay_{s}_machine_sec"
+                            ]
+                            for s in "NESW"
+                        },
+                        {"N": expected_delay / 2, "E": expected_delay / 2, "S": 0, "W": 0},
+                    )
                     result = run_once(
                         plan=None,
                         seed=7,
