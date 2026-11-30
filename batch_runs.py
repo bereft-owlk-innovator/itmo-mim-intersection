@@ -182,22 +182,24 @@ def scale_interval(t_start, duration, side, demand_scale=1.0, demand_peak_config
 def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
-    supplied = [getattr(options, key, None) is not None for key in peak_keys]
-    if any(supplied):
-        if not all(supplied):
-            raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
-        if options["peak_approach"] not in scenario.SIDES:
-            raise ValueError("Недопустимое значение peak_approach")
-        start, end, multiplier = (options[key] for key in
-                                  ("peak_start", "peak_end", "peak_multiplier"))
-        if not all(isinstance(value, (int, float)) and math.isfinite(value)
-                   for value in (start, end, multiplier)):
-            raise ValueError("Время и множитель пикового спроса должны быть конечными числами")
-        if not 0 <= start < end:
-            raise ValueError("Требуется 0 <= peak_start < peak_end")
-        if not 0.5 <= multiplier <= 1.5:
-            raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
-        demand_peak_config = {k: options.get(k) for k in supplied}
+    if options:
+        supplied = [options.get(key) is not None for key in peak_keys]
+        if any(supplied):
+            if not all(supplied):
+                raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
+            if options["peak_approach"] not in list(scenario.SIDES):
+                raise ValueError("Недопустимое значение peak_approach")
+            start, end, multiplier = (options[key] for key in
+                                    ("peak_start", "peak_end", "peak_multiplier"))
+            if not all(isinstance(value, (int, float)) and math.isfinite(value)
+                    for value in (start, end, multiplier)):
+                raise ValueError("Время и множитель пикового спроса должны быть конечными числами")
+            if not 0 <= start < end:
+                raise ValueError("Требуется 0 <= peak_start < peak_end")
+            if not 0.5 <= multiplier <= 1.5:
+                raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
+            demand_peak_config = {k: options[k] for k in peak_keys}
+        else: demand_peak_config = None
     else: demand_peak_config = None
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
@@ -302,6 +304,7 @@ def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
         conflicts=conflicts,
         conflicts_per_100_completed=round(100 * conflicts / completed, 6) if completed else None,
     )
+    if options: row.update(**options)
     rows = None
     if timeseries:
         rows = [{"run_id": row["run_id"], "plan_id": plan.plan_id, "seed": seed, "t": t,
