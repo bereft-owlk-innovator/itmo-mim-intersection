@@ -23,6 +23,7 @@ from batch_runs import (
     summarize,
     t_critical,
 )
+import stats
 from simulation import Simulation, Car
 from unittest.mock import patch
 
@@ -343,6 +344,28 @@ class BatchRunChecks(unittest.TestCase):
         self.assertAlmostEqual(high - mean, 3.1824 * std / 2, 6)
         self.assertAlmostEqual(mean - low, high - mean)
         self.assertEqual(mean_ci95([5.0]), (5.0, None, None, None))
+
+    def test_paired_difference_interval(self):
+        a, b = [5.0, 7.0, 6.0, 9.0], [4.0, 4.5, 5.0, 6.5]
+        ci = stats.paired_difference_interval(a, b)
+        self.assertEqual(ci.n, 4)
+        self.assertAlmostEqual(ci.mean, 1.75)
+        self.assertAlmostEqual(ci.std, 0.8660254, 6)
+        self.assertAlmostEqual(ci.half_width, 3.1824 * ci.std / 2, 6)
+        self.assertTrue(ci.excludes_zero())
+        self.assertFalse(stats.paired_difference_interval([1.0, 2.0], [2.0, 1.0]).excludes_zero())
+        with self.assertRaises(ValueError):
+            stats.paired_difference_interval([1.0, 2.0], [1.0])
+
+    def test_paired_metric_interval_matches_by_seed(self):
+        rows_a = [{"seed": 1, "m": 3.0}, {"seed": 2, "m": 5.0}, {"seed": 3, "m": 8.0}]
+        rows_b = [{"seed": 3, "m": 6.0}, {"seed": 1, "m": 2.0}, {"seed": 2, "m": 3.0}]
+        ci = stats.paired_metric_interval(rows_a, rows_b, "m")
+        self.assertAlmostEqual(ci.mean, 5 / 3)
+        with self.assertRaises(ValueError):
+            stats.paired_metric_interval(rows_a, rows_b[:2], "m")
+        with self.assertRaises(ValueError):
+            stats.paired_metric_interval(rows_a, [{"seed": 1, "m": None}] * 3, "m")
 
     def test_summary_schema_and_values(self):
         plan = Plan(36, 12, 18, 3)

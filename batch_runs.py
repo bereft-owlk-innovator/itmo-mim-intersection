@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 import scenario
 from simulation import SIDES, Simulation
+from stats import confidence_interval, t_critical  # noqa: F401 (t_critical реэкспортируется)
 
 
 DT = 0.05
@@ -153,41 +154,6 @@ TIMESERIES_COLUMNS = (
     *(f"queue_{s}" for s in SIDES),
 )
 DEMAND_LOG_COLUMNS = ("vehice_id", "t_born", "entry_side", "turn")
-
-# Двусторонний 95% квантиль Стьюдента для df = 1..30.
-_T975 = (
-    12.7062,
-    4.3027,
-    3.1824,
-    2.7764,
-    2.5706,
-    2.4469,
-    2.3646,
-    2.3060,
-    2.2622,
-    2.2281,
-    2.2010,
-    2.1788,
-    2.1604,
-    2.1448,
-    2.1314,
-    2.1199,
-    2.1098,
-    2.1009,
-    2.0930,
-    2.0860,
-    2.0796,
-    2.0739,
-    2.0687,
-    2.0639,
-    2.0595,
-    2.0555,
-    2.0518,
-    2.0484,
-    2.0452,
-    2.0423,
-)
-
 
 def _num(x):
     """42.0 -> 42, чтобы в CSV и plan_id не появлялись лишние «.0»."""
@@ -604,23 +570,10 @@ def evaluate_grid(
 # ------------------------------------------------------------------------- сводка
 
 
-def t_critical(df):
-    """Двусторонний 95% квантиль Стьюдента (для df > 30 — разложение Корниша–Фишера)."""
-    if df <= len(_T975):
-        return _T975[df - 1]
-    z = 1.959964
-    return z + (z**3 + z) / (4 * df) + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * df**2)
-
-
 def mean_ci95(values):
     """(среднее, стд. отклонение, нижняя и верхняя границы ДИ); при n = 1 — без разброса."""
-    n = len(values)
-    mean = sum(values) / n
-    if n < 2:
-        return mean, None, None, None
-    std = math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1))
-    half = t_critical(n - 1) * std / math.sqrt(n)
-    return mean, std, mean - half, mean + half
+    ci = confidence_interval(values)
+    return ci.mean, ci.std, ci.low, ci.high
 
 
 def _format_seeds(seeds):
