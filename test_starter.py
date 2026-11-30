@@ -23,7 +23,8 @@ from batch_runs import (
     summarize,
     t_critical,
 )
-from simulation import Simulation
+from simulation import Simulation, Car
+from unittest.mock import patch
 
 
 class StarterChecks(unittest.TestCase):
@@ -338,6 +339,32 @@ class BatchRunChecks(unittest.TestCase):
         ):
             with self.assertRaises(SystemExit, msg=argv):
                 batch_runs.main(argv)
+
+    def test_pending_car_delay_after_warmup(self):
+        def step_with_waiting_cars(sim, dt):
+            sim.time += dt
+            if sim.generated == 0:
+                sim.pending["N"].append(Car(id=1, side="N", turn="straight", born=0.0))
+                sim.cars.append(
+                    Car(id=2, side="E", turn="straight", born=0.0, speed=0.5)
+                )
+                sim.generated = 2
+
+        with patch.object(Simulation, "step", step_with_waiting_cars):
+            for warmup, expected_delay in [(0, 4.0), (1, 2.0)]:
+                with self.subTest(warmup=warmup):
+                    result = run_once(
+                        plan=None,
+                        seed=7,
+                        T=2,
+                        W=warmup,
+                        demand_scale=1.0,
+                        options={},
+                    )
+                    self.assertAlmostEqual(
+                        result["accumulated_delay_machine_sec"],
+                        expected_delay,
+                    )
 
 
 if __name__ == "__main__":
