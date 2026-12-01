@@ -483,7 +483,10 @@ def simulate(
         if completed
         else None,
     )
-    if options: row.update(**options)
+    if options:
+        row.update(options)
+        if all(options.get(key) is not None for key in OPTION_KEYS):
+            row["peak_enabled"] = True
     for side in SIDES:
         side_queue = [q[side] for q in observed]
         side_delays = [d for s, d in delays if s == side]
