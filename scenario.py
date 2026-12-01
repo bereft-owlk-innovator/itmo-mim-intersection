@@ -24,6 +24,11 @@ ARRIVALS = {
 }
 
 
+def rate_multiplier(approach, t):
+    """Множитель интенсивности прибытия для варианта команды 2."""
+    return 0.95
+
+
 TURN_SHARES = {"left": 0.25, "straight": 0.60, "right": 0.15}
 
 

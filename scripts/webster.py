@@ -67,7 +67,10 @@ def main():
 
     rates = {lane: intervals[lane] / duration[lane] for lane in LANES}
     demand = {
-        (side, lane): 0.95 * config.TURN_SHARES[turn_for(side, target)] / config.MEAN_ARRIVAL_SECONDS[side]
+        (side, lane): (
+            config.rate_multiplier(side, 0) * config.TURN_SHARES[turn_for(side, target)]
+            / config.MEAN_ARRIVAL_SECONDS[side]
+        )
         for side, lane, target, _ in config.INITIAL_CONNECTIONS
     }
     ratios = {lane: demand[lane] / rates[lane] for lane in LANES}
