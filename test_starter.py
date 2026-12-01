@@ -479,5 +479,38 @@ class BatchRunChecks(unittest.TestCase):
                     )
 
 
+class AcceleratedSearchChecks(unittest.TestCase):
+    """T-44: поиск на синтетической поверхности J без запуска модели."""
+
+    class Fake:
+        def __init__(self, idx, target):
+            self.idx = idx
+            self.key = (0, (idx[0] - target[0]) ** 2 + (idx[1] - target[1]) ** 2)
+
+    def setUp(self):
+        from scripts import accelerated_search as search
+
+        self.search = search
+        self.calls = set()
+
+        def ev(idx):
+            self.calls.add(idx)
+            return self.Fake(idx, (2, 6))
+
+        self.ev = ev
+
+    def test_coordinate_descent_finds_minimum_with_few_nodes(self):
+        self.assertEqual(self.search.coordinate_descent(self.ev, (7, 1)), (2, 6))
+        self.assertLess(len(self.calls), 90)
+
+    def test_golden_section_finds_axis_minimum(self):
+        self.assertEqual(self.search.golden_section(self.ev, 6, 0, 10), 2)
+        self.assertEqual(self.search.golden_section(self.ev, 2, 1, 9), 6)
+
+    def test_golden_coordinate_search_never_worse_than_start(self):
+        final = self.search.golden_coordinate_search(self.ev, (7, 1))
+        self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
+
+
 if __name__ == "__main__":
     unittest.main()
