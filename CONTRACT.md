@@ -59,7 +59,8 @@ peak_enabled, peak_approach, peak_start, peak_end, peak_multiplier, physics
 Сначала записываются ключи группировки:
 
 ```text
-plan_id, phase_scheme, controller, physics, demand_scale, T, W, n
+plan_id, phase_scheme, controller, physics, demand_scale, T, W,
+peak_approach, peak_start, peak_end, peak_multiplier, n
 ```
 
 Затем для каждого агрегируемого числового показателя `M` — поля:
@@ -139,7 +140,7 @@ M_mean, M_std, M_ci95_low, M_ci95_high
 | --- | --- |
 | `--phase-scheme` | Схема фаз: двухфазная или выбранный вариант задания 5 |
 | `--controller` | Политика управления: фиксированный план или адаптивный контроллер |
-| `--peak-*` | Параметры пикового спроса: включение, въезд, время начала/окончания и множитель интенсивности |
+| `--peak-approach`, `--peak-start`, `--peak-end`, `--peak-factor` | Опциональный пик. Все четыре параметра задаются вместе. Въезд из N/E/S/W, начало и конец в секундах, множитель положительный. `--peak-multiplier` — синоним `--peak-factor` |
 | `--physics` | Вариант физических допущений; базовый режим использует исходную физику |
 
 Флаги плана и серии (реализованы в `batch_runs.py`; значения по умолчанию — в `--help`):
@@ -166,4 +167,4 @@ evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=
 evaluate_grid(plans, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=None) -> list[dict]
 ```
 
-`evaluate` возвращает по строке `run_once` на каждый SEED в порядке `seeds`; `evaluate_grid` — плоский список «план, затем SEED». `plan` — `Plan(cycle, ns_green, ew_green, clearance)`, словарь аргументов `make_plan` или `None` (базовый план `scenario.py`). `options` пока должен быть пустым: неподдерживаемые ключи вызывают `ValueError`, а не игнорируются. `summarize(rows)` строит строки `summary_*.csv`. Скрипты из `scripts/` запускаются из корня репозитория как `uv run python -m scripts.<имя>`.
+`evaluate` возвращает по строке `run_once` на каждый SEED в порядке `seeds`; `evaluate_grid` — плоский список «план, затем SEED». `plan` — `Plan(cycle, ns_green, ew_green, clearance)`, словарь аргументов `make_plan` или `None` (базовый план `scenario.py`). Поддерживаемые ключи `options`: `peak_approach`, `peak_start`, `peak_end`, `peak_multiplier` (задаются вместе). Неподдерживаемые ключи вызывают `ValueError`. `summarize(rows)` строит строки `summary_*.csv`. Скрипты из `scripts/` запускаются из корня репозитория как `uv run python -m scripts.<имя>`.

@@ -512,5 +512,29 @@ class AcceleratedSearchChecks(unittest.TestCase):
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
 
 
+class PeakChecks(unittest.TestCase):
+    def test_peak_changes_only_the_selected_arrival_stream(self):
+        peak = {"peak_approach": "E", "peak_start": 100, "peak_end": 200, "peak_multiplier": 1.5}
+        baseline = simulate(None, 301, 300, 30, demand_log=True)
+        result = simulate(None, 301, 300, 30, options=peak, demand_log=True)
+
+        def times(output, side):
+            return [row["t_born"] for row in output.demand_log if row["entry_side"] == side]
+
+        for side in "NSW":
+            self.assertEqual(times(result, side), times(baseline, side))
+        before = times(baseline, "E")
+        during = times(result, "E")
+        self.assertEqual([t for t in before if t < 100], [t for t in during if t < 100])
+        self.assertGreater(sum(100 <= t < 200 for t in during), sum(100 <= t < 200 for t in before))
+        self.assertIs(result.row["peak_enabled"], True)
+        self.assertEqual(len(summarize([baseline.row, result.row])), 2)
+
+    def test_peak_interval_integrates_across_both_boundaries(self):
+        scale = batch_runs._scale_peak_interval
+        self.assertEqual(scale(8, 8, 10, 14, 1.5), 6)
+        self.assertEqual(scale(8, 10, 10, 14, 1.5), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

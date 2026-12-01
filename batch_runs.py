@@ -117,6 +117,8 @@ _METRIC_KEYS = (
 )
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
+PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
+
 SUMMARY_GROUP_KEYS = (
     "plan_id",
     "phase_scheme",
@@ -125,6 +127,7 @@ SUMMARY_GROUP_KEYS = (
     "demand_scale",
     "T",
     "W",
+    *PEAK_KEYS,
 )
 # Агрегируются все числовые показатели; ненаписанные пока остаются пустыми.
 SUMMARY_METRICS = tuple(
@@ -243,7 +246,19 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
 # ------------------------------------------------------------------- конфигурация
 
 
-def _config_for(seed, plan, demand_scale):
+def _scale_peak_interval(t, interval, start, end, factor):
+    """Расходует базовый интервал с учётом интенсивности по обе стороны границ пика."""
+    before = max(0, start - t)
+    if interval <= before or t >= end or factor == 1:
+        return interval
+    during = end - max(t, start)
+    remaining = interval - before
+    if remaining <= during * factor:
+        return before + remaining / factor
+    return before + during + (remaining - during * factor)
+
+
+def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
@@ -272,6 +287,20 @@ def _config_for(seed, plan, demand_scale):
         side: (lambda rng, generate=generate: generate(rng) / demand_scale)
         for side, generate in scenario.ARRIVALS.items()
     }
+    options = options or {}
+    unknown = options.keys() - set(PEAK_KEYS)
+    if unknown:
+        raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
+    if any(options.get(key) is not None for key in PEAK_KEYS):
+        approach, start, end, factor = (options.get(key) for key in PEAK_KEYS)
+        if approach not in tuple(SIDES) or not all(
+            isinstance(value, (int, float)) and math.isfinite(value)
+            for value in (start, end, factor)
+        ) or not (0 <= start < end and factor > 0):
+            raise ValueError("Для пика задайте въезд, 0 <= начало < конец и положительный множитель")
+        config.scale_arrival_interval = lambda side, t, interval: (
+            _scale_peak_interval(t, interval, start, end, factor) if side == approach else interval
+        )
     # Исходная функция scenario.green читает параметры из файла. Для пакетных
     # запусков используем эквивалентный закон с параметрами текущего прогона.
     config.green = lambda side, lane, turn, t: scenario.signal_for(
@@ -382,11 +411,9 @@ def simulate(
 ):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
     plan = as_plan(plan)
-    if options:
-        raise ValueError(f"Параметры options пока не поддерживаются: {sorted(options)}")
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
-    config = _config_for(seed, plan, demand_scale)
+    config = _config_for(seed, plan, demand_scale, options)
     sim = Simulation(config, config.INITIAL_CONNECTIONS)
 
     start = _counters(sim)  # состояние на t = 0, если W == 0
@@ -445,6 +472,9 @@ def simulate(
         if completed
         else None,
     )
+    if hasattr(config, "scale_arrival_interval"):
+        row.update((key, options[key]) for key in PEAK_KEYS)
+        row["peak_enabled"] = True
     for side in SIDES:
         side_queue = [q[side] for q in observed]
         side_delays = [d for s, d in delays if s == side]
@@ -526,7 +556,7 @@ def run_batch(
     if not tasks:
         raise ValueError("Нужен хотя бы один план")
     _check_run_args(seeds[0], T, W)  # ошибки параметров — до запуска процессов
-    _config_for(seeds[0], plans[0], demand_scale)
+    _config_for(seeds[0], plans[0], demand_scale, options)
     workers = (os.cpu_count() or 1) if workers is None else workers
     workers = max(1, min(workers, len(tasks)))
 
@@ -786,6 +816,10 @@ def build_parser():
     p.add_argument(
         "--no-demand-log", action="store_true", help="не писать журнал входного спроса"
     )
+    p.add_argument("--peak-approach", choices=tuple(SIDES))
+    p.add_argument("--peak-start", type=_seconds)
+    p.add_argument("--peak-end", type=_seconds)
+    p.add_argument("--peak-factor", "--peak-multiplier", dest="peak_multiplier", type=float)
     return p
 
 
@@ -865,6 +899,7 @@ def main(argv=None):
             a.seconds,
             a.warmup,
             a.demand_scale,
+            {key: getattr(a, key) for key in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,
