@@ -213,7 +213,7 @@ Var(X − Y) = Var(X) + Var(Y) − 2·Cov(X, Y)
 ## Воспроизведение
 
 ```bash
-uv run python -m scripts.task1_pairs
+uv run python -m scripts.task_pairs
 ```
 
 Скрипт создаёт `results/task_pairs.csv` (40 строк: 20 common + 20 independent) и `results/task_summary.csv` (средние и `std` по режимам) и печатает таблицу `std`.
