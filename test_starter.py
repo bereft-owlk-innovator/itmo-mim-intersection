@@ -6,6 +6,7 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import scenario
 import batch_runs
@@ -24,6 +25,7 @@ from batch_runs import (
     t_critical,
 )
 import stats
+from pet import PostEncroachment
 from simulation import Simulation, Car
 from unittest.mock import patch
 
@@ -52,7 +54,7 @@ class StarterChecks(unittest.TestCase):
             queue_mean_second_quarter_S queue_mean_second_quarter_W
             objective_value webster_cycle_sec webster_lost_time_sec
             webster_flow_ratio conflicts_by_phase peak_max_queue
-            peak_recovery_time_sec adaptive_green_extensions
+            peak_recovery_time_sec adaptive_green_extensions pet_conflicts
         """.split()
         )
 
@@ -510,6 +512,35 @@ class AcceleratedSearchChecks(unittest.TestCase):
     def test_golden_coordinate_search_never_worse_than_start(self):
         final = self.search.golden_coordinate_search(self.ev, (7, 1))
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
+
+
+class PetChecks(unittest.TestCase):
+    def test_pet_deduplicates_polyline_vertex_and_requires_strict_threshold(self):
+        first = SimpleNamespace(key=("N",), points=[(-5, 0), (0, 0), (5, 0)], lengths=[0, 5, 10], length=10)
+        second = SimpleNamespace(key=("E",), points=[(0, -5), (0, 5)], lengths=[0, 10], length=10)
+        tracker = PostEncroachment([first, second])
+        tracker.advance(first.key, 0, 10, 1, 1)
+        tracker.finish_step()
+        tracker.advance(second.key, 0, 10, 2, 1)
+        tracker.finish_step()
+        self.assertEqual(tracker.count, 0)
+        tracker.advance(first.key, 0, 10, 3, 1)
+        tracker.advance(second.key, 0, 8, 3, 1)
+        tracker.finish_step()
+        self.assertEqual(tracker.count, 1)
+
+    def test_pet_changes_measurement_only(self):
+        baseline = simulate(None, 101, 240, 40, timeseries=True, demand_log=True)
+        result = simulate(None, 101, 240, 40, options={"physics": "pet"}, timeseries=True, demand_log=True)
+        self.assertIsNone(baseline.row["pet_conflicts"])
+        self.assertGreater(result.row["pet_conflicts"], 0)
+        self.assertEqual(result.row["physics"], "pet")
+        self.assertEqual(
+            baseline.row,
+            {**result.row, "pet_conflicts": None, "physics": None},
+        )
+        self.assertEqual(result.timeseries, baseline.timeseries)
+        self.assertEqual(result.demand_log, baseline.demand_log)
 
 
 if __name__ == "__main__":

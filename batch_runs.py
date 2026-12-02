@@ -114,6 +114,7 @@ _METRIC_KEYS = (
     "peak_max_queue",
     "peak_recovery_time_sec",
     "adaptive_green_extensions",
+    "pet_conflicts",
 )
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
@@ -243,7 +244,7 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
 # ------------------------------------------------------------------- конфигурация
 
 
-def _config_for(seed, plan, demand_scale):
+def _config_for(seed, plan, demand_scale, options=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
@@ -272,6 +273,13 @@ def _config_for(seed, plan, demand_scale):
         side: (lambda rng, generate=generate: generate(rng) / demand_scale)
         for side, generate in scenario.ARRIVALS.items()
     }
+    options = options or {}
+    unknown = options.keys() - {"physics"}
+    if unknown:
+        raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
+    config.PHYSICS = options.get("physics")
+    if config.PHYSICS not in (None, "pet"):
+        raise ValueError(f"Неизвестный режим физики: {config.PHYSICS!r}")
     # Исходная функция scenario.green читает параметры из файла. Для пакетных
     # запусков используем эквивалентный закон с параметрами текущего прогона.
     config.green = lambda side, lane, turn, t: scenario.signal_for(
@@ -321,6 +329,7 @@ def _counters(sim):
         completed=sim.completed,
         conflicts=sim.conflicts,
         delay=sim.total_delay,
+        pet_conflicts=sim.pet.count if sim.pet is not None else None,
     )
 
 
@@ -382,11 +391,9 @@ def simulate(
 ):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
     plan = as_plan(plan)
-    if options:
-        raise ValueError(f"Параметры options пока не поддерживаются: {sorted(options)}")
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
-    config = _config_for(seed, plan, demand_scale)
+    config = _config_for(seed, plan, demand_scale, options)
     sim = Simulation(config, config.INITIAL_CONNECTIONS)
 
     start = _counters(sim)  # состояние на t = 0, если W == 0
@@ -445,6 +452,9 @@ def simulate(
         if completed
         else None,
     )
+    if sim.pet is not None:
+        row["physics"] = config.PHYSICS
+        row["pet_conflicts"] = end.pet_conflicts - start.pet_conflicts
     for side in SIDES:
         side_queue = [q[side] for q in observed]
         side_delays = [d for s, d in delays if s == side]
@@ -526,7 +536,7 @@ def run_batch(
     if not tasks:
         raise ValueError("Нужен хотя бы один план")
     _check_run_args(seeds[0], T, W)  # ошибки параметров — до запуска процессов
-    _config_for(seeds[0], plans[0], demand_scale)
+    _config_for(seeds[0], plans[0], demand_scale, options)
     workers = (os.cpu_count() or 1) if workers is None else workers
     workers = max(1, min(workers, len(tasks)))
 
@@ -786,6 +796,7 @@ def build_parser():
     p.add_argument(
         "--no-demand-log", action="store_true", help="не писать журнал входного спроса"
     )
+    p.add_argument("--physics", choices=("pet",), help="дополнительно считать конфликты по времени проезда общей точки")
     return p
 
 
@@ -865,6 +876,7 @@ def main(argv=None):
             a.seconds,
             a.warmup,
             a.demand_scale,
+            {"physics": a.physics},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,
