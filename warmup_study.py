@@ -33,8 +33,8 @@ def queue_series(seed):
     times, queues = [], []
     for i in range(n_steps):
         sim.step(DT)
-        if i % step_per_sample == 0:
-            times.append(sim.time)
+        if (i + 1) % step_per_sample == 0:
+            times.append((i + 1) * DT)
             queues.append(sim.metrics()["queue"])
     return np.array(times), np.array(queues)
 
