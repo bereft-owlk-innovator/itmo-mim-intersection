@@ -25,8 +25,8 @@ scenario.rate_multiplier(side, t). В задачах по светофору е�
 равным множителю варианта (например 0.95) вручную.
 
 Запуск из корня репозитория:
-    python task_pairs.py                # последовательно
-    python task_pairs.py --workers 4    # параллельно (порядок пар сохраняется)
+    uv run python -m scripts.task_pairs --workers 1    # последовательно
+    uv run python -m scripts.task_pairs --workers 4    # параллельно (порядок пар сохраняется)
 
 Результаты:
     results/task_pairs.csv     одна строка на пару (40 строк)
