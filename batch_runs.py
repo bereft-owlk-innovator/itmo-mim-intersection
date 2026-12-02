@@ -317,10 +317,10 @@ def _config_for(seed, plan, demand_scale, options=None):
 
 
 def make_config(
-    seed, ns_green=None, cycle=None, demand_scale=1.0, ew_green=None, clearance=None
+    seed, ns_green=None, cycle=None, demand_scale=1.0, ew_green=None, clearance=None, options=None
 ):
     return _config_for(
-        seed, make_plan(cycle, ns_green, ew_green, clearance), demand_scale
+        seed, make_plan(cycle, ns_green, ew_green, clearance), demand_scale, options
     )
 
 

@@ -56,7 +56,7 @@ def main():
                 or config.INITIAL_CONNECTIONS != default_connections()):
             raise ValueError("Для замера нужен базовый двухфазный план и исходный граф")
         config.ARRIVALS = {
-            side: (lambda rng, interval=interval: interval(rng) / LOAD)
+            side: (lambda rng, t=None, interval=interval: interval(rng) / LOAD)
             for side, interval in config.ARRIVALS.items()
         }
         sample_intervals, sample_duration = measure(config)

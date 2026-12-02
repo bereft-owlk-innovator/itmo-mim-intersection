@@ -99,6 +99,26 @@ class StarterChecks(unittest.TestCase):
         second = b.ARRIVALS["N"](random.Random(11))
         self.assertAlmostEqual(first / 1.25, second)
 
+    def test_peak_interval(self):
+        a = make_config(7)
+        interval = a.ARRIVALS["N"](random.Random(11))
+        b = make_config(7, options={"peak_start": interval / 2, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_b = b.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 2 / 1.5, interval_b - interval / 2)
+        c = make_config(7, options={"peak_start": 0, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_c = c.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 1.5, interval_c)
+        d = make_config(7, options={"peak_start": 0, "peak_end": interval / 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_d = d.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval * 0.75, interval_d)
+        e = make_config(7, options={"peak_start": 0, "peak_end": 1, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_e = e.ARRIVALS["N"](random.Random(11), 1)
+        self.assertAlmostEqual(interval, interval_e)
+        f = make_config(7, options={"peak_start": interval, "peak_end": interval * 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_f = f.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval, interval_f)
+
+
     def test_conservation_and_reproducibility(self):
         config = make_config(7)
         simulation = Simulation(config)
