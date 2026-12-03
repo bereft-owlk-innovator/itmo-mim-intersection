@@ -58,8 +58,9 @@ class StarterChecks(unittest.TestCase):
 
         self.assertEqual(set(result), expected_keys)
         self.assertEqual(list(result), list(batch_runs._RUN_ONCE_RESULT_KEYS))
-        implemented = """run_id plan_id seed T W demand_scale cycle clearance ns_green
-            ew_green generated completed remaining mean_queue_after_warmup
+        implemented = """run_id plan_id seed T W demand_scale phase_scheme
+            cycle clearance ns_green ew_green generated 
+            completed remaining mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
             accumulated_delay_machine_sec
             mean_queue_N mean_queue_E mean_queue_S mean_queue_W
@@ -141,6 +142,56 @@ class StarterChecks(unittest.TestCase):
                 max(0.05, raw_interval / multiplier),
                 simulation.next_arrival[side],
             )
+
+    def test_four_phase_schedule_is_valid(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        timings = scenario.four_phase_timings(config)
+        self.assertEqual([s for s, _, _ in timings], ["N", "E", "S", "W"])
+        total = sum(end - start for _, start, end in timings) + 4 * config.CLEARANCE
+        self.assertAlmostEqual(total, config.CYCLE, 6)
+        for side, start, end in timings:
+            self.assertGreaterEqual(end - start, 6, side)
+
+    def test_four_phase_only_one_approach_green_at_a_time(self):
+        for cycle in (42, 60, 90):
+            config = make_config(7, cycle=cycle, phase_scheme="four_phase")
+            for i in range(cycle * 10):
+                t = i * 0.1
+                green_sides = [s for s in "NESW" if config.green(s, 1, "straight", t)]
+                self.assertLessEqual(len(green_sides), 1, (cycle, t, green_sides))
+
+    def test_four_phase_each_side_gets_green(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        for side in "NESW":
+            self.assertTrue(
+                any(config.green(side, 1, "straight", i * 0.1) for i in range(600)),
+                side,
+            )
+
+    def test_four_phase_matches_timings(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        for side, start, end in scenario.four_phase_timings(config):
+            self.assertTrue(config.green(side, 1, "straight", (start + end) / 2), side)
+            self.assertFalse(config.green(side, 1, "straight", end + 0.01), side)
+
+    def test_four_phase_rejects_short_green(self):
+        with self.assertRaises(ValueError):
+            make_config(7, cycle=30, phase_scheme="four_phase")
+
+    def test_phase_scheme_validation(self):
+        with self.assertRaises(ValueError):
+            make_config(7, phase_scheme="protected_left")
+
+    def test_phase_scheme_propagates_to_row(self):
+        a = run_once(None, 7, 60, 10, 1.0, {})
+        self.assertEqual(a["phase_scheme"], "two_phase")
+        b = run_once(None, 7, 60, 10, 1.0, {"phase_scheme": "four_phase"})
+        self.assertEqual(b["phase_scheme"], "four_phase")
+        self.assertNotEqual(a["run_id"], b["run_id"])
+
+    def test_unknown_options_rejected(self):
+        with self.assertRaises(ValueError):
+            run_once(None, 7, 60, 10, 1.0, {"foo": "bar"})
 
 
 class BatchRunChecks(unittest.TestCase):
@@ -514,3 +565,4 @@ class AcceleratedSearchChecks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
