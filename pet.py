@@ -61,7 +61,10 @@ class PostEncroachment:
     def finish_step(self):
         for time, point, route_key in sorted(self.events):
             recent = self.recent[point]
-            while recent and time - recent[0][0] >= THRESHOLD_SEC:
+            while recent and (
+                time - recent[0][0] >= THRESHOLD_SEC
+                or math.isclose(time - recent[0][0], THRESHOLD_SEC, rel_tol=0.0, abs_tol=EPSILON)
+            ):
                 recent.popleft()
             self.count += sum(previous_route != route_key for _, previous_route in recent)
             recent.append((time, route_key))
