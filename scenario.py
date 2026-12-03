@@ -5,6 +5,9 @@ Python автоматически начнёт новый опыт; статис
 Все расстояния условные. N/E/S/W — сторона, ОТКУДА едет машина.
 """
 
+import sys as _sys                       # З5: нужно для green() → signal_for
+from functools import lru_cache          # З5: кэш расписания четырёх фаз
+
 SEED = 7
 SPEED = 42.0
 MIN_GAP = 27.0
@@ -54,9 +57,55 @@ SIGNAL_MODE = "cycle"              # "cycle" или "off"
 LANE_SIGNALS = {}                   # например {("N", 0): lambda t: 4 <= t % 42 < 12}
 EXTRA_SECTIONS = {}                 # например {("E", "right"): lambda t: True}
 
+# З5: схема фаз.
+#   two_phase  — исходный цикл NS → всем красный → EW → всем красный;
+#   four_phase — у каждого въезда собственная фаза, между фазами CLEARANCE.
+PHASE_SCHEMES = ("two_phase", "four_phase")
+PHASE_SCHEME = "two_phase"
+
+
+# З5: расписание четырёх фаз. Доли N:S и E:W делят CYCLE − 4·CLEARANCE
+# пропорционально NS_GREEN и EW_GREEN, чтобы длина цикла сохранялась и
+# сравнение с двухфазным планом было честным.
+@lru_cache(maxsize=64)
+def _four_phase_timings_cached(cycle, clearance, ns_green, ew_green):
+    usable = cycle - 4 * clearance
+    if usable <= 0:
+        raise ValueError(
+            f"four_phase требует CYCLE > 4*CLEARANCE: CYCLE={cycle}, CLEARANCE={clearance}"
+        )
+    total = ns_green + ew_green
+    if total <= 0:
+        raise ValueError("four_phase требует NS_GREEN + EW_GREEN > 0")
+    ns_share = ns_green / total
+    ns_each = usable * ns_share / 2
+    ew_each = usable * (1 - ns_share) / 2
+    if ns_each < 6 or ew_each < 6:
+        raise ValueError(
+            f"four_phase: слишком короткая фаза (N/S {ns_each:.2f} с, "
+            f"E/W {ew_each:.2f} с); нужно ≥ 6 с — увеличьте CYCLE или уменьшите CLEARANCE"
+        )
+    timings, t = [], 0.0
+    for side, green_time in (("N", ns_each), ("E", ew_each),
+                             ("S", ns_each), ("W", ew_each)):
+        timings.append((side, t, t + green_time))
+        t += green_time + clearance
+    return tuple(timings)
+
+
+def four_phase_timings(config):
+    """Публичное расписание фаз для отчёта и тестов.
+
+    Возвращает кортеж (side, t_start, t_end) в порядке N → E → S → W.
+    """
+    return _four_phase_timings_cached(
+        float(config.CYCLE), float(config.CLEARANCE),
+        float(config.NS_GREEN), float(config.EW_GREEN),
+    )
+
 
 def road_green(side, t):
-    """Три стадии: NS -> всем красный -> EW -> всем красный."""
+    """Три стадии: NS -> всем красный -> EW -> всем красный (legacy)."""
     phase = t % CYCLE
     if side in ("N", "S"):
         return phase < NS_GREEN
@@ -67,16 +116,33 @@ def signal_for(config, side, lane, turn, t):
     """Общий закон управления для браузера и пакетных экспериментов.
 
     Все значения берутся из переданной конфигурации, а не из глобальных
-    констант. Благодаря этому серия прогонов может менять план без правки файла.
+    констант. Схема фаз задаётся config.PHASE_SCHEME ("two_phase" |
+    "four_phase"). Благодаря этому серия прогонов может менять и план,
+    и схему без правки файла.
     """
     if config.SIGNAL_MODE == "off":
         return True
+
+    scheme = getattr(config, "PHASE_SCHEME", "two_phase")
     phase = t % config.CYCLE
-    if side in ("N", "S"):
-        road_open = phase < config.NS_GREEN
+
+    if scheme == "two_phase":
+        if side in ("N", "S"):
+            road_open = phase < config.NS_GREEN
+        else:
+            road_open = (config.NS_GREEN + config.CLEARANCE <= phase
+                         < config.NS_GREEN + config.CLEARANCE + config.EW_GREEN)
+    elif scheme == "four_phase":
+        road_open = False
+        for s, start, end in four_phase_timings(config):
+            if s == side and start <= phase < end:
+                road_open = True
+                break
     else:
-        road_open = (config.NS_GREEN + config.CLEARANCE <= phase
-                     < config.NS_GREEN + config.CLEARANCE + config.EW_GREEN)
+        raise ValueError(
+            f"Неизвестная PHASE_SCHEME: {scheme!r}; допустимо {PHASE_SCHEMES}"
+        )
+
     lane_rule = config.LANE_SIGNALS.get((side, lane))
     main = lane_rule(t) if lane_rule else road_open
     extra = config.EXTRA_SECTIONS.get((side, turn))
@@ -84,13 +150,8 @@ def signal_for(config, side, lane, turn, t):
 
 
 def green(side, lane, turn, t):
-    """Разрешение на проезд с учётом полос и дополнительных секций."""
-    if SIGNAL_MODE == "off":
-        return True
-    signal = LANE_SIGNALS.get((side, lane))
-    main = signal(t) if signal else road_green(side, t)
-    section = EXTRA_SECTIONS.get((side, turn))
-    return bool(main or (section(t) if section else False))
+    """GUI-версия общего закона: тот же signal_for, конфигурация — этот модуль."""
+    return signal_for(_sys.modules[__name__], side, lane, turn, t)
 
 
 # Метрики обязательно нужны для исследования.
