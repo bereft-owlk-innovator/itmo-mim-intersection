@@ -4,7 +4,7 @@
 \usepackage{fontspec}
 \IfFontExistsTF{FreeSerif}{\setmainfont{FreeSerif}}{\setmainfont{Times New Roman}}
 \usepackage[english,russian]{babel}
-\usepackage{array,tabularx}
+\usepackage{array,tabularx,graphicx}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{5pt}
 \renewcommand{\arraystretch}{1.35}
@@ -93,7 +93,15 @@ W & $2{,}37\pm0{,}12$ & $16{,}30\pm1{,}01$ & $7{,}91\pm0{,}22$ & $7779{,}07\pm39
 Вывод в двух-трёх предложениях.
 
 \partofreport{Задание 6. Пиковый спрос и адаптивное управление}{Георгий Дмитриев (T-61), Сергей Новиков (T-62), Егор Турыгин (T-63), Мира Кру (T-64)}{2 стр.}
-\slot{Очереди по въездам для обеих политик с отмеченным окном пика}
+\textbf{Очереди фиксированного плана (T-62).}
+До выбора плана в T-45 использован базовый цикл 42 с. В прогоне SEED 301
+интенсивность на E увеличена в 1,5 раза на $[1200,2100)$ с. Ряд в CSV
+содержит секундные отсчёты очереди при горизонте 3600 с.
+Средняя очередь на E составила 2,48 машины до пика, 3,56 во время пика
+и 2,18 после него. Максимум в окне пика составил 22 машины.
+\IfFileExists{results/t62.png}{\includegraphics[width=\linewidth]{results/t62.png}}{%
+  \IfFileExists{../results/t62.png}{\includegraphics[width=\linewidth]{../results/t62.png}}{}}
+\slot{Очереди для адаптивной политики с отмеченным окном пика}
 \slot{Задержка, максимальная очередь и время восстановления для обеих политик}
 Данные контроллера, правило продления, минимум и максимум зелёного.
 

@@ -151,7 +151,11 @@ class Simulation:
         multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
         if not math.isfinite(multiplier) or multiplier <= 0:
             raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
-        return max(0.05, value / multiplier)
+        value /= multiplier
+        scale_interval = getattr(self.config, "scale_arrival_interval", None)
+        if scale_interval is not None:
+            value = scale_interval(side, t, value)
+        return max(0.05, value)
 
     def set_connections(self, connections):
         self.connections = validate_connections(connections)

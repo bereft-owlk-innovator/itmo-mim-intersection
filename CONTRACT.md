@@ -69,7 +69,8 @@ peak_enabled, peak_approach, peak_start, peak_end, peak_multiplier, physics
 Сначала записываются ключи группировки:
 
 ```text
-plan_id, phase_scheme, controller, physics, demand_scale, T, W, n
+plan_id, phase_scheme, controller, physics, demand_scale, T, W,
+peak_approach, peak_start, peak_end, peak_multiplier, n
 ```
 
 Затем для каждого агрегируемого числового показателя `M` — поля:
@@ -152,8 +153,8 @@ T-34 оценивает минимальное число прогонов дл�
 | --- | --- |
 | `--phase-scheme` | Схема фаз: двухфазная или выбранный вариант задания 5 |
 | `--controller` | Политика управления: фиксированный план или адаптивный контроллер |
-| `--peak-*` | Параметры пикового спроса: включение, въезд, время начала/окончания и множитель интенсивности |
-| `--physics pet` | Дополнительно измеряет `pet_conflicts`. Движение и метрика `conflicts` сохраняются |
+| `--peak-approach`, `--peak-start`, `--peak-end`, `--peak-factor` | Опциональный пик. Все четыре параметра задаются вместе. Въезд из N/E/S/W, начало и конец в секундах, множитель положительный. `--peak-multiplier` — синоним `--peak-factor` |
+| `--physics` | Вариант физических допущений; базовый режим использует исходную физику |
 
 Флаги плана и серии (реализованы в `batch_runs.py`; значения по умолчанию — в `--help`):
 
