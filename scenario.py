@@ -1,11 +1,10 @@
-"""Перекрёсток — сценарий лабораторной работы.
+"""Перекрёсток - сценарий лабораторной работы.
 
 Меняйте параметры в ЭТОМ файле и сохраняйте Ctrl+S.
 Python автоматически начнёт новый опыт; статистику можно скачать из браузера.
-Все расстояния условные. N/E/S/W — сторона, ОТКУДА едет машина.
+Все расстояния условные. N/E/S/W - сторона, ОТКУДА едет машина.
 """
 
-import sys as _sys                       # З5: нужно для green() → signal_for
 from functools import lru_cache          # З5: кэш расписания четырёх фаз
 
 SEED = 7
@@ -64,7 +63,7 @@ PHASE_SCHEMES = ("two_phase", "four_phase")
 PHASE_SCHEME = "two_phase"
 
 
-# З5: расписание четырёх фаз. Доли N:S и E:W делят CYCLE − 4·CLEARANCE
+# З5: расписание четырёх фаз. Доли N:S и E:W делят CYCLE - 4·CLEARANCE
 # пропорционально NS_GREEN и EW_GREEN, чтобы длина цикла сохранялась и
 # сравнение с двухфазным планом было честным.
 @lru_cache(maxsize=64)
@@ -148,10 +147,28 @@ def signal_for(config, side, lane, turn, t):
     extra = config.EXTRA_SECTIONS.get((side, turn))
     return bool(main or (extra(t) if extra else False))
 
+class _ModuleConfig:
+    """Ленивый адаптер: атрибуты - текущие значения глобальных имён модуля.
+
+    Нужен, потому что GUI (app.py) загружает scenario.py через exec() в
+    отдельный ModuleType без регистрации в sys.modules, поэтому
+    sys.modules[__name__] недоступен. globals() всегда указывает на
+    module.__dict__ этого файла — и при обычном import, и при exec().
+    """
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+_MODULE_CONFIG = _ModuleConfig()
+
 
 def green(side, lane, turn, t):
     """GUI-версия общего закона: тот же signal_for, конфигурация — этот модуль."""
-    return signal_for(_sys.modules[__name__], side, lane, turn, t)
+    return signal_for(_MODULE_CONFIG, side, lane, turn, t)
 
 
 # Метрики обязательно нужны для исследования.
