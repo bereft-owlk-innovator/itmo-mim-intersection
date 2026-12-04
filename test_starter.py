@@ -195,15 +195,11 @@ class BatchRunChecks(unittest.TestCase):
         #     )  # молча не игнорируем
         # Известная опция, но неизвестное значение.
         with self.assertRaises(ValueError):
-<<<<<<< Updated upstream
-            run_once(None, 7, 60, 10, 1.0, {"controller": "adaptive"})       # молча не игнорируем
-=======
             run_once(None, 7, 60, 10, 1.0, {"controller": "typo"})
 
         # Неизвестное имя самой опции.
         with self.assertRaises(ValueError):
             run_once(None, 7, 60, 10, 1.0, {"typo": "adaptive"})
->>>>>>> Stashed changes
 
     def test_demand_log_is_not_truncated_on_long_runs(self):
         log = simulate(None, 7, 500, 0, 1.5, demand_log=True).demand_log
@@ -251,14 +247,6 @@ class BatchRunChecks(unittest.TestCase):
     def test_cli_writes_one_row_per_run_and_all_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-<<<<<<< Updated upstream
-            batch_runs.main([
-                "--seconds", "60", "--warmup", "10", "--seeds", "5-7", "--ew-green", "20",
-                "--clearance", "4", "--workers", "2", "--timeseries", str(tmp / "ts.csv"),
-                "--out", str(tmp / "runs.csv"), "--summary", str(tmp / "summary.csv"),
-                "--demand-log", str(tmp / "demand.csv"),
-            ])
-=======
             batch_runs.main(
                 [
                     "--controller",
@@ -286,16 +274,10 @@ class BatchRunChecks(unittest.TestCase):
                 ]
             )
 
->>>>>>> Stashed changes
             def read(name):
                 with (tmp / name).open(encoding="utf-8") as f:
                     return list(csv.DictReader(f))
             runs = read("runs.csv")
-<<<<<<< Updated upstream
-            self.assertEqual([r["seed"] for r in runs], ["5", "6", "7"])     # последняя строка не теряется
-            self.assertEqual({(r["cycle"], r["ns_green"], r["ew_green"], r["clearance"]) for r in runs},
-                             {("42", "14", "20", "4")})
-=======
             self.assertEqual({r["controller"] for r in runs}, {"adaptive"})
             self.assertEqual(read("summary.csv")[0]["controller"], "adaptive")
             self.assertEqual(
@@ -308,7 +290,6 @@ class BatchRunChecks(unittest.TestCase):
                 },
                 {("42", "14", "20", "4")},
             )
->>>>>>> Stashed changes
             self.assertEqual(list(runs[0]), list(batch_runs._RUN_ONCE_RESULT_KEYS))
             self.assertEqual(len(read("summary.csv")), 1)
             self.assertEqual(len(read("ts.csv")), 3 * 60)

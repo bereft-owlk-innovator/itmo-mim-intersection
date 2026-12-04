@@ -163,13 +163,7 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
 
 
 # ------------------------------------------------------------------- конфигурация
-
-<<<<<<< Updated upstream
-def _config_for(seed, plan, demand_scale):
-=======
-
 def _config_for(seed, plan, demand_scale, controller="fixed"):
->>>>>>> Stashed changes
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
@@ -269,12 +263,6 @@ def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
     conflicts = end.conflicts - start.conflicts
     row = dict.fromkeys(_RUN_ONCE_RESULT_KEYS)
     row.update(
-<<<<<<< Updated upstream
-        run_id=f"{plan.plan_id}-seed-{seed}", plan_id=plan.plan_id, seed=seed, T=T, W=W,
-        demand_scale=demand_scale, cycle=plan.cycle, clearance=plan.clearance,
-        ns_green=plan.ns_green, ew_green=plan.ew_green,
-        generated=generated, completed=completed, remaining=generated - completed,
-=======
         run_id=f"{plan.plan_id}-seed-{seed}",
         plan_id=plan.plan_id,
         controller=controller,
@@ -289,7 +277,6 @@ def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *,
         generated=generated,
         completed=completed,
         remaining=generated - completed,
->>>>>>> Stashed changes
         mean_queue_after_warmup=round(sum(observed) / len(observed), 6),
         max_queue_after_warmup=max(observed), final_queue=series[-1][1],
         delay_completed_sec=(round((end.delay - start.delay) / completed, 6)
@@ -492,43 +479,6 @@ def build_parser():
             "  summary_<tag>.csv     одна строка на план: n, среднее, std, 95% ДИ Стьюдента\n"
             "  timeseries_<tag>.csv  с --timeseries: очередь каждую секунду, 0 < t <= T\n"
             "  demand_log_<tag>.csv  журнал входного спроса, блок «Launch i» на каждый SEED\n\n"
-<<<<<<< Updated upstream
-            "SEED выбирайте из реестра в CONTRACT.md; 901-930 (holdout) до T-45 не использовать."))
-    p.add_argument("--seconds", type=int, default=240,
-                   help=f"горизонт T, модельные секунды, {MIN_HORIZON}..{MAX_HORIZON} (240)")
-    p.add_argument("--warmup", type=int, default=60,
-                   help="прогрев W, с: 0 <= W < T; показатели считаются на [W, T] (60)")
-    p.add_argument("--seeds", type=parse_seeds, nargs="+", default=[[7, 17, 27]], metavar="SEED",
-                   help="SEED через пробел или запятую, диапазоны включительны: 7 17 201-210 (7 17 27)")
-    p.add_argument("--cycle", type=_seconds, default=None,
-                   help="общий цикл, с, 24..180 (scenario.py: CYCLE)")
-    p.add_argument("--ns-green", type=_seconds, default=None,
-                   help="зелёный север-юг, с (scenario.py: NS_GREEN)")
-    p.add_argument("--ew-green", type=_seconds, default=None,
-                   help="зелёный восток-запад, с; недостающее из cycle, ns-green и clearance "
-                        "выводится по cycle = ns + ew + 2*clearance (scenario.py)")
-    p.add_argument("--clearance", type=_seconds, default=None,
-                   help="интервал «всем красный» после каждой фазы, с (scenario.py: CLEARANCE)")
-    p.add_argument("--demand-scale", type=float, default=1.0,
-                   help="множитель интенсивности всех входящих потоков, 0.5..1.5 (1.0)")
-    p.add_argument("--grid", action="store_true",
-                   help="сетка З4: CYCLE 30..120 шаг 10 × доля NS 0.30..0.70 шаг 0.05 от "
-                        "CYCLE - 2*clearance (90 планов); несовместимо с --cycle/--ns-green/--ew-green")
-    p.add_argument("--workers", type=int, default=None,
-                   help="число процессов multiprocessing; 1 — без параллельности "
-                        "(по умолчанию число ядер, но не больше числа прогонов)")
-    p.add_argument("--timeseries", nargs="?", const=True, default=None, type=Path, metavar="PATH",
-                   help="сохранить ряд очереди по секундам (по умолчанию results/timeseries_<tag>.csv)")
-    p.add_argument("--tag", default=None,
-                   help="суффикс имён файлов серии (по умолчанию дата-время)")
-    p.add_argument("--out", type=Path, default=None, metavar="PATH",
-                   help="файл подробных результатов (results/runs_<tag>.csv)")
-    p.add_argument("--summary", type=Path, default=None, metavar="PATH",
-                   help="файл сводки (results/summary_<tag>.csv)")
-    p.add_argument("--demand-log", type=Path, default=None, metavar="PATH",
-                   help="журнал входного спроса (results/demand_log_<tag>.csv)")
-    p.add_argument("--no-demand-log", action="store_true", help="не писать журнал входного спроса")
-=======
             "SEED выбирайте из реестра в CONTRACT.md; 901-930 (holdout) до T-45 не использовать."
         ),
     )
@@ -640,7 +590,6 @@ def build_parser():
     p.add_argument(
         "--no-demand-log", action="store_true", help="не писать журнал входного спроса"
     )
->>>>>>> Stashed changes
     return p
 
 
@@ -690,11 +639,6 @@ def main(argv=None):
                  [make_plan(a.cycle, a.ns_green, a.ew_green, a.clearance)])
         _check_seeds(seeds)
         started = time.perf_counter()
-<<<<<<< Updated upstream
-        outputs = run_batch(plans, seeds, a.seconds, a.warmup, a.demand_scale,
-                            workers=a.workers, timeseries=a.timeseries is not None,
-                            demand_log=not a.no_demand_log, progress=_progress)
-=======
         outputs = run_batch(
             plans,
             seeds,
@@ -707,7 +651,6 @@ def main(argv=None):
             demand_log=not a.no_demand_log,
             progress=_progress,
         )
->>>>>>> Stashed changes
     except ValueError as exc:
         p.error(str(exc))
     elapsed = time.perf_counter() - started
