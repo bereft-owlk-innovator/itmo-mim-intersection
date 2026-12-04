@@ -17,6 +17,7 @@ import csv
 import math
 from pathlib import Path
 
+import scenario
 from batch_runs import (
     GRID_CYCLES,
     GRID_SHARES,
@@ -28,7 +29,7 @@ from batch_runs import (
 from stats import confidence_interval
 
 SEEDS = tuple(range(201, 211))
-T, W, DEMAND_SCALE = 3600, 300, 0.95
+T, W, DEMAND_SCALE = 3600, 300, scenario.demand_scale
 START = (1, 4)  # CYCLE = 40, доля NS = 0,50 — ближайший к базовому плану узел сетки
 BASE_CYCLE, BASE_SHARE = 42, 0.50
 SIDES = ("N", "E", "S", "W")

@@ -23,7 +23,7 @@
 - **Временной ряд очереди.** `--timeseries` пишет `timeseries_<tag>.csv`: `run_id, plan_id, seed, t, queue, queue_N, queue_E, queue_S, queue_W` для `t = 1..T`. Ряд включает прогрев, чтобы по нему можно было выбирать `W`.
 - **Файлы серии.** В `results/` создаются `runs_<tag>.csv` (строка на прогон), `summary_<tag>.csv` (строка на план: `n`, среднее, `std`, 95% ДИ по Стьюденту для каждого показателя), по запросу `timeseries_<tag>.csv` и `demand_log_<tag>.csv`. `<tag>` — дата-время или значение `--tag`. Пути можно задать явно: `--out`, `--summary`, `--demand-log`. Столбцы и их порядок соответствуют `CONTRACT.md`; показатели, которые ещё не реализованы (Уэбстер, пик, адаптивный контроллер и т. д.), остаются пустыми. Показатели по въездам, накопленная задержка и 95-й процентиль описаны в `03-approach-metrics.md`.
 - **Параллельность.** Пары «план, SEED» выполняются пулом процессов `multiprocessing`; `--workers N` (по умолчанию число ядер). Каждый прогон самодостаточен, поэтому результаты не зависят от `N` и порядка завершения (проверено тестом: `workers=1` и `workers=2` дают идентичные строки). Для сетки задания 4 — `--grid`: `CYCLE` 30–120 с шагом 10 и доля зелёного NS 0,30–0,70 с шагом 0,05 от `CYCLE − 2·CLEARANCE` (90 планов, доля даёт нецелые `NS_GREEN`, например 7,2 с).
-- **Функции для скриптов З4–З6.** `evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=1)` возвращает строки `run_once` по одной на SEED; `evaluate_grid(plans, seeds, ...)` — для набора планов с параллельным запуском. Пример:
+- **Функции для скриптов З4–З6.** `evaluate(plan, seeds, *, T=3600, W=300, demand_scale=0.95, options=None, workers=1)` возвращает строки `run_once` по одной на SEED; `evaluate_grid(plans, seeds, ...)` — для набора планов с параллельным запуском. Пример:
 
   ```python
   from batch_runs import Plan, evaluate
@@ -35,7 +35,7 @@
 
 ## Контрольная серия
 
-Базовый план `scenario.py` (`CYCLE=42, NS_GREEN=18, EW_GREEN=18, CLEARANCE=3`), множитель спроса `--demand-scale 1.0` (при этом `scenario.rate_multiplier` по-прежнему даёт 0,95 для варианта команды 2), `T = 3600`, `W = 300`, SEED `101–110` (набор З3 из реестра):
+Базовый план `scenario.py` (`CYCLE=42, NS_GREEN=18, EW_GREEN=18, CLEARANCE=3`), множитель спроса `--demand-scale 0.95` (значение `scenario.demand_scale` для варианта команды 2), `T = 3600`, `W = 300`, SEED `101–110` (набор З3 из реестра):
 
 ```sh
 uv run python batch_runs.py --seconds 3600 --warmup 300 --seeds 101-110 --timeseries
