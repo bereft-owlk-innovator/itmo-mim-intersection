@@ -145,11 +145,10 @@ class Simulation:
         value = float(self.config.ARRIVALS[side](self.arrival_rngs[side]))
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"Интервал {side} должен быть конечным и > 0")
-        rate_multiplier = getattr(self.config, "rate_multiplier", None)
-        multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
-        if not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
-        value /= multiplier
+        demand_scale = float(getattr(self.config, "demand_scale", 1.0))
+        if not math.isfinite(demand_scale) or demand_scale <= 0:
+            raise ValueError("demand_scale должен быть конечным и > 0")
+        value /= demand_scale
         scale_interval = getattr(self.config, "scale_arrival_interval", None)
         if scale_interval is not None:
             value = scale_interval(side, t, value)

@@ -93,11 +93,10 @@ class StarterChecks(unittest.TestCase):
         self.assertFalse(a.green("N", 1, "straight", 18))
         self.assertTrue(b.green("N", 1, "straight", 18))
 
-    def test_demand_scale_is_rate_multiplier(self):
-        a, b = make_config(7, demand_scale=1), make_config(7, demand_scale=1.25)
-        first = a.ARRIVALS["N"](random.Random(11))
-        second = b.ARRIVALS["N"](random.Random(11))
-        self.assertAlmostEqual(first / 1.25, second)
+    def test_demand_scale_scales_interarrival_time(self):
+        a, b = Simulation(make_config(7, demand_scale=1)), Simulation(make_config(7, demand_scale=1.25))
+        for side in "NESW":
+            self.assertAlmostEqual(a.next_arrival[side] / 1.25, b.next_arrival[side])
 
     def test_conservation_and_reproducibility(self):
         config = make_config(7)
@@ -128,11 +127,11 @@ class StarterChecks(unittest.TestCase):
             )
         self.assertEqual(journals[0], journals[1])
 
-    def test_rate_multiplier_scales_interarrival_time(self):
+    def test_default_demand_scale_scales_interarrival_time(self):
         config = make_config(7)
         simulation = Simulation(config)
         for index, side in enumerate("NESW"):
-            multiplier = config.rate_multiplier(side, 0)
+            multiplier = config.demand_scale
             self.assertEqual(multiplier, 0.95)
             raw_interval = config.ARRIVALS[side](
                 random.Random(config.SEED * 1000 + index)
@@ -205,7 +204,7 @@ class BatchRunChecks(unittest.TestCase):
             warm.row["flow_completed_per_hour"], warm.row["completed"] * 3600 / 80, 4
         )
         # Без прогрева показатели совпадают с итогами самой модели.
-        config = make_config(7)
+        config = make_config(7, demand_scale=1.0)
         sim = Simulation(config)
         for _ in range(120 * 20):
             sim.step(0.05)
@@ -320,7 +319,7 @@ class BatchRunChecks(unittest.TestCase):
         serial = evaluate(plan, [201, 202, 203], T=60, W=10)
         self.assertEqual([r["seed"] for r in serial], [201, 202, 203])
         self.assertEqual(serial, evaluate(plan, range(201, 204), T=60, W=10, workers=2))
-        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 1.0, {}))
+        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 0.95, {}))
         grid = evaluate_grid([plan, None], [201, 202], T=60, W=10, workers=2)
         self.assertEqual(
             [(r["plan_id"], r["seed"]) for r in grid],

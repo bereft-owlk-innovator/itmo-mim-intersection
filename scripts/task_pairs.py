@@ -18,11 +18,9 @@
     при одном SEED до 1800 с;
   * фрагмент журнала (первые 5 строк) — вставить в отчёт.
 
-Множитель спроса варианта 2 (0,95) реализован через
-scenario.rate_multiplier(side, t). В задачах по светофору его менять нельзя,
-поэтому DEMAND_SCALE = 1.0: итоговая интенсивность уже равна 0,95 от базовой.
-Если в сценарии rate_multiplier будет возвращать 1.0, задайте DEMAND_SCALE
-равным множителю варианта (например 0.95) вручную.
+Множитель спроса варианта 2 (0,95) задан единственной переменной
+scenario.demand_scale; здесь он берётся оттуда. В задачах по светофору его
+менять нельзя.
 
 Запуск из корня репозитория:
     uv run python -m scripts.task_pairs --workers 1    # последовательно
@@ -42,6 +40,7 @@ import math
 import statistics
 from pathlib import Path
 
+import scenario
 from batch_runs import DEMAND_LOG_COLUMNS, Plan, evaluate, simulate, t_critical
 
 RESULTS = Path(__file__).resolve().parent.parent / "results"
@@ -50,7 +49,7 @@ RESULTS.mkdir(exist_ok=True)
 PLAN_A = Plan(cycle=42, ns_green=18, ew_green=18, clearance=3)
 PLAN_B = Plan(cycle=42, ns_green=22, ew_green=14, clearance=3)
 T, W = 3600, 300
-DEMAND_SCALE = 1.0
+DEMAND_SCALE = scenario.demand_scale
 METRIC = "delay_completed_sec"
 
 COMMON_SEEDS = list(range(1, 21))
