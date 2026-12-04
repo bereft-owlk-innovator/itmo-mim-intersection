@@ -35,7 +35,7 @@ from stats import confidence_interval, t_critical  # noqa: F401 (t_critical ре
 DT = 0.05
 STEPS_PER_SECOND = round(1 / DT)
 MIN_HORIZON, MAX_HORIZON = (
-    60,
+    30,
     3600,
 )  # границы горизонта для CLI; API принимает 1..MAX_HORIZON
 MIN_GREEN = 6
@@ -264,8 +264,8 @@ def _config_for(seed, plan, demand_scale, options=None):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
     if not getattr(scenario, "COUNT_CONFLICTS", False):
         raise ValueError("Для сравнения нужна COUNT_CONFLICTS = True")
-    if not (0.5 <= demand_scale <= 1.5):
-        raise ValueError("demand_scale должен быть от 0.5 до 1.5")
+    if not (0.1 <= demand_scale <= 1.5):
+        raise ValueError("demand_scale должен быть от 0.1 до 1.5")
     config = SimpleNamespace(
         **{
             name: value
@@ -877,8 +877,8 @@ def main(argv=None):
         )
     if a.cycle is not None and not (24 <= a.cycle <= 180):
         p.error("Требуется 24 <= cycle <= 180")
-    if not (0.5 <= a.demand_scale <= 1.5):
-        p.error("Требуется 0.5 <= demand-scale <= 1.5")
+    if not (0.1 <= a.demand_scale <= 1.5):
+        p.error("Требуется 0.1 <= demand-scale <= 1.5")
     if a.workers is not None and a.workers < 1:
         p.error("Требуется workers >= 1")
     if a.tag is not None and not re.fullmatch(r"[\w.-]+", a.tag):
