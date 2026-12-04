@@ -1,4 +1,5 @@
 """Модель без веб-зависимостей: геометрия, очереди, движение, метрики."""
+
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -19,7 +20,9 @@ class _StoredRandom:
         try:
             return next(self._values)
         except StopIteration as exc:
-            raise RuntimeError("Для выбора полосы заранее не хватило случайных значений") from exc
+            raise RuntimeError(
+                "Для выбора полосы заранее не хватило случайных значений"
+            ) from exc
 
 
 def rotate(x, y, side):
@@ -43,8 +46,11 @@ def turn_for(source, target):
 
 
 def default_connections():
-    return [[s, lane, destination(s, turn), lane] for s in SIDES
-            for lane, turn in enumerate(TURNS)]
+    return [
+        [s, lane, destination(s, turn), lane]
+        for s in SIDES
+        for lane, turn in enumerate(TURNS)
+    ]
 
 
 def validate_connections(connections):
@@ -55,7 +61,15 @@ def validate_connections(connections):
         if not isinstance(item, list) or len(item) != 4:
             raise ValueError("Связь: [сторона, полоса, сторона, полоса]")
         a, i, b, j = item
-        if a not in SIDES or b not in SIDES or a == b or type(i) is not int or type(j) is not int or i not in range(3) or j not in range(3):
+        if (
+            a not in SIDES
+            or b not in SIDES
+            or a == b
+            or type(i) is not int
+            or type(j) is not int
+            or i not in range(3)
+            or j not in range(3)
+        ):
             raise ValueError("Недопустимые вершины графа")
         if item not in result:
             result.append(item)
@@ -76,18 +90,33 @@ class Route:
         self.points, self.lengths = [], [0.0]
         for n in range(81):
             u, v = n / 80, 1 - n / 80
-            point = [v**3*p[k] + 3*v*v*u*c[k] + 3*v*u*u*d[k] + u**3*q[k] for k in range(2)]
+            point = [
+                v**3 * p[k] + 3 * v * v * u * c[k] + 3 * v * u * u * d[k] + u**3 * q[k]
+                for k in range(2)
+            ]
             if self.points:
-                self.lengths.append(self.lengths[-1] + math.dist(point, self.points[-1]))
+                self.lengths.append(
+                    self.lengths[-1] + math.dist(point, self.points[-1])
+                )
             self.points.append(point)
         self.length = self.lengths[-1]
 
     def position(self, distance):
         import bisect
+
         index = min(79, max(0, bisect.bisect_right(self.lengths, distance) - 1))
-        a, b = self.points[index:index+2]
-        portion = max(0, min(1, (distance-self.lengths[index]) / (self.lengths[index+1]-self.lengths[index])))
-        return [a[k] + (b[k]-a[k])*portion for k in range(2)], math.atan2(b[1]-a[1], b[0]-a[0])
+        a, b = self.points[index : index + 2]
+        portion = max(
+            0,
+            min(
+                1,
+                (distance - self.lengths[index])
+                / (self.lengths[index + 1] - self.lengths[index]),
+            ),
+        )
+        return [a[k] + (b[k] - a[k]) * portion for k in range(2)], math.atan2(
+            b[1] - a[1], b[0] - a[0]
+        )
 
 
 @dataclass
@@ -122,6 +151,8 @@ class Simulation:
         self.lane_rng = random.Random(config.SEED * 1000 + 5)
         self.trajectory_rng = random.Random(config.SEED * 1000 + 6)
         self.time = 0.0
+        self.phase = "NS"
+        self.phase_started_at = self.time
         self.cars = []
         self.pending = {s: deque() for s in SIDES}
         self.next_arrival = {s: self.interval(s, self.time) for s in SIDES}
@@ -133,7 +164,11 @@ class Simulation:
         # Для прогонов длиннее ~10 мин лимит снимается через config.DEMAND_LOG_LIMIT = None.
         self.demand_log = deque(maxlen=getattr(config, "DEMAND_LOG_LIMIT", 900))
         self.next_sample = 0.0
-        self.set_connections(getattr(config, "INITIAL_CONNECTIONS", default_connections()) if connections is None else connections)
+        self.set_connections(
+            getattr(config, "INITIAL_CONNECTIONS", default_connections())
+            if connections is None
+            else connections
+        )
         # Проверяем сигналы сразу, чтобы ошибка показывалась при загрузке.
         self.signals()
 
@@ -146,7 +181,9 @@ class Simulation:
         rate_multiplier = getattr(self.config, "rate_multiplier", None)
         multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
         if not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
+            raise ValueError(
+                f"Множитель интенсивности {side} должен быть конечным и > 0"
+            )
         return max(0.05, value / multiplier)
 
     def set_connections(self, connections):
@@ -155,26 +192,77 @@ class Simulation:
 
     def green(self, side, lane, turn):
         """Без функции светофора движение ничем не регулируется."""
-        signal = getattr(self.config, "green", None)
-        return True if signal is None else bool(signal(side, lane, turn, self.time))
+        controller = getattr(self.config, "CONTROLLER", "fixed")
+
+        if controller == "fixed":
+            signal = getattr(self.config, "green", None)
+            return True if signal is None else bool(signal(side, lane, turn, self.time))
+
+        elif controller == "adaptive":
+            if self.phase == "NS":
+                return side in ("N", "S")
+            elif self.phase == "EW":
+                return side in ("E", "W")
+            return False
+        else:
+            raise ValueError(f"Неизвестный контроллер светофора: {controller}")
 
     def available(self, car, lane=None):
-        return [r for key, r in self.routes.items() if key[0] == car.side
-                and key[2] == destination(car.side, car.turn)
-                and (lane is None or key[1] == lane)]
+        return [
+            r
+            for key, r in self.routes.items()
+            if key[0] == car.side
+            and key[2] == destination(car.side, car.turn)
+            and (lane is None or key[1] == lane)
+        ]
 
     def position(self, car):
         if car.stage == "crossing":
             return car.route.position(car.s)
         if car.stage == "exit":
             side, lane = car.route.key[2:]
-            p = rotate(16 + lane * 32, -96-car.s, side)
+            p = rotate(16 + lane * 32, -96 - car.s, side)
             v = rotate(0, -1, side)
         else:
             # Перестроение — дискретное решение в точке CHANGE.
-            p = rotate(-16-car.lane*32, -460+car.s, car.side)
+            p = rotate(-16 - car.lane * 32, -460 + car.s, car.side)
             v = rotate(0, 1, car.side)
-        return p, math.atan2(v[1]-500, v[0]-500)
+        return p, math.atan2(v[1] - 500, v[0] - 500)
+
+    def update_adaptive_phase(self):
+        cfg = self.config
+        elapsed = self.time - self.phase_started_at + 1e-9
+
+        if self.phase in ("NS", "EW"):
+            if elapsed < cfg.G_MIN:
+                return
+
+            open_sides = ("N", "S") if self.phase == "NS" else ("E", "W")
+            has_cars = any(
+                car.side in open_sides
+                and car.stage == "approach"
+                and 0 <= STOP - car.s <= cfg.DETECTOR_LENGTH
+                for car in self.cars
+            )
+
+            if has_cars and elapsed < cfg.G_MAX:
+                return
+
+            if self.phase == "NS":
+                self.phase = "red_before_EW" if cfg.CLEARANCE > 0 else "EW"
+            else:
+                self.phase = "red_before_NS" if cfg.CLEARANCE > 0 else "NS"
+
+        elif self.phase in ("red_before_EW", "red_before_NS"):
+            if elapsed < cfg.CLEARANCE:
+                return
+
+            self.phase = "EW" if self.phase == "red_before_EW" else "NS"
+
+        else:
+            raise ValueError(f"Неизвестная фаза светофора: {self.phase}")
+
+        self.phase_started_at = self.time
 
     def step(self, dt=0.05):
         self.time += dt
@@ -182,24 +270,48 @@ class Simulation:
         for side in SIDES:
             while self.next_arrival[side] <= self.time:
                 born = self.next_arrival[side]
-                turn = cfg.desired_turn(side, self.maneuver_rng) if hasattr(cfg, "desired_turn") else "straight"
+                turn = (
+                    cfg.desired_turn(side, self.maneuver_rng)
+                    if hasattr(cfg, "desired_turn")
+                    else "straight"
+                )
                 if turn not in TURNS:
-                    raise ValueError("desired_turn должен вернуть left, straight или right")
+                    raise ValueError(
+                        "desired_turn должен вернуть left, straight или right"
+                    )
                 self.generated += 1
                 car = Car(
-                    self.generated, side, turn, born,
+                    self.generated,
+                    side,
+                    turn,
+                    born,
                     lane_tiebreakers=tuple(self.lane_rng.random() for _ in range(3)),
                     trajectory_pick=self.trajectory_rng.random(),
                 )
                 self.pending[side].append(car)
-                self.demand_log.append({"vehice_id":car.id, "t_born": car.born, "entry_side":car.side, "turn":car.turn})
+                self.demand_log.append(
+                    {
+                        "vehice_id": car.id,
+                        "t_born": car.born,
+                        "entry_side": car.side,
+                        "turn": car.turn,
+                    }
+                )
                 self.next_arrival[side] += self.interval(side, born)
-            if self.pending[side] and not any(c.side == side and c.stage == "approach" and c.lane == 1 and c.s < cfg.MIN_GAP for c in self.cars):
+            if self.pending[side] and not any(
+                c.side == side
+                and c.stage == "approach"
+                and c.lane == 1
+                and c.s < cfg.MIN_GAP
+                for c in self.cars
+            ):
                 car = self.pending[side].popleft()
                 if getattr(cfg, "COLLECT_STATS", False):
                     car.delay = self.time - car.born
                 self.cars.append(car)
 
+        if getattr(cfg, "CONTROLLER", "fixed") == "adaptive":
+            self.update_adaptive_phase()
         # Впереди идущие машины обновляются первыми в пределах каждой стадии.
         for car in sorted(self.cars, key=lambda c: c.s, reverse=True):
             old_s = car.s
@@ -208,14 +320,38 @@ class Simulation:
                 if not car.chosen and car.s >= CHANGE:
                     candidates = sorted({r.key[1] for r in self.available(car)})
                     if candidates:
-                        queues = {lane: sum(c.side == car.side and c.stage == "approach" and c.lane == lane and c.s >= car.s for c in self.cars if c is not car) for lane in range(3)}
-                        lane = cfg.choose_lane(
-                            car.side, car.turn, candidates, queues,
-                            _StoredRandom(car.lane_tiebreakers),
-                        ) if hasattr(cfg, "choose_lane") else candidates[0]
+                        queues = {
+                            lane: sum(
+                                c.side == car.side
+                                and c.stage == "approach"
+                                and c.lane == lane
+                                and c.s >= car.s
+                                for c in self.cars
+                                if c is not car
+                            )
+                            for lane in range(3)
+                        }
+                        lane = (
+                            cfg.choose_lane(
+                                car.side,
+                                car.turn,
+                                candidates,
+                                queues,
+                                _StoredRandom(car.lane_tiebreakers),
+                            )
+                            if hasattr(cfg, "choose_lane")
+                            else candidates[0]
+                        )
                         if lane not in candidates:
                             raise ValueError("choose_lane вернул недопустимую полосу")
-                        if not any(c is not car and c.stage == "approach" and c.side == car.side and c.lane == lane and abs(c.s-car.s) < cfg.MIN_GAP for c in self.cars):
+                        if not any(
+                            c is not car
+                            and c.stage == "approach"
+                            and c.side == car.side
+                            and c.lane == lane
+                            and abs(c.s - car.s) < cfg.MIN_GAP
+                            for c in self.cars
+                        ):
                             car.lane, car.chosen = lane, True
                     if not car.chosen:
                         limit = CHANGE
@@ -225,54 +361,85 @@ class Simulation:
                 allowed = bool(routes) and self.green(car.side, car.lane, car.turn)
                 limit = min(limit, STOP)
                 for other in self.cars:
-                    if other is not car and other.stage == "approach" and other.side == car.side and other.lane == car.lane and other.s > car.s:
+                    if (
+                        other is not car
+                        and other.stage == "approach"
+                        and other.side == car.side
+                        and other.lane == car.lane
+                        and other.s > car.s
+                    ):
                         limit = min(limit, other.s - cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s + cfg.SPEED*dt, limit))
+                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
                 if car.s >= STOP and allowed:
                     # Не входить вплотную за машиной на той же траектории.
-                    free = [r for r in routes if not any(o.stage == "crossing" and o.route.key == r.key and o.s < cfg.MIN_GAP for o in self.cars)]
+                    free = [
+                        r
+                        for r in routes
+                        if not any(
+                            o.stage == "crossing"
+                            and o.route.key == r.key
+                            and o.s < cfg.MIN_GAP
+                            for o in self.cars
+                        )
+                    ]
                     if free:
                         index = min(int(car.trajectory_pick * len(free)), len(free) - 1)
                         car.route = free[index]
                         car.stage, car.s = "crossing", 0.0
-                        old_s = -max(0, STOP-old_s)
+                        old_s = -max(0, STOP - old_s)
             elif car.stage == "crossing":
                 limit = car.route.length
                 for other in self.cars:
                     if other is car:
                         continue
-                    if other.stage == "crossing" and other.route.key == car.route.key and other.s > car.s:
-                        limit = min(limit, other.s-cfg.MIN_GAP)
-                    if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
-                        limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
+                    if (
+                        other.stage == "crossing"
+                        and other.route.key == car.route.key
+                        and other.s > car.s
+                    ):
+                        limit = min(limit, other.s - cfg.MIN_GAP)
+                    if (
+                        other.stage == "exit"
+                        and other.route.key[2:] == car.route.key[2:]
+                    ):
+                        limit = min(limit, car.route.length + other.s - cfg.MIN_GAP)
+                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
                 if car.s >= car.route.length:
                     old_s -= car.route.length
                     car.stage, car.s = "exit", 0.0
             else:
                 for other in self.cars:
-                    if other is not car and other.stage == "exit" and other.route.key[2:] == car.route.key[2:] and other.s > car.s:
-                        limit = min(limit, other.s-cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
-            car.speed = max(0, (car.s-old_s)/dt)
+                    if (
+                        other is not car
+                        and other.stage == "exit"
+                        and other.route.key[2:] == car.route.key[2:]
+                        and other.s > car.s
+                    ):
+                        limit = min(limit, other.s - cfg.MIN_GAP)
+                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
+            car.speed = max(0, (car.s - old_s) / dt)
             if getattr(cfg, "COLLECT_STATS", False):
-                car.delay += dt * max(0, 1-car.speed/cfg.SPEED)
+                car.delay += dt * max(0, 1 - car.speed / cfg.SPEED)
 
         for car in self.cars[:]:
             if car.stage == "exit" and car.s >= EXIT_LENGTH:
                 self.completed += 1
                 if getattr(cfg, "COLLECT_STATS", False):
                     self.total_delay += car.delay
-                    self.total_travel += self.time-car.born
+                    self.total_travel += self.time - car.born
                 self.cars.remove(car)
         # Учебный критерий конфликта: расстояние между центрами < 15.
-        crossing = [(c, self.position(c)[0]) for c in self.cars if c.stage == "crossing"] if getattr(cfg, "COUNT_CONFLICTS", False) else []
+        crossing = (
+            [(c, self.position(c)[0]) for c in self.cars if c.stage == "crossing"]
+            if getattr(cfg, "COUNT_CONFLICTS", False)
+            else []
+        )
         pairs = set()
         for i, (a, p) in enumerate(crossing):
-            for b, q in crossing[i+1:]:
+            for b, q in crossing[i + 1 :]:
                 if math.dist(p, q) < 15:
                     pairs.add(tuple(sorted((a.id, b.id))))
-        self.conflicts += len(pairs-self.contact_pairs)
+        self.conflicts += len(pairs - self.contact_pairs)
         self.contact_pairs = pairs
         self.colliding = {i for pair in pairs for i in pair}
         if getattr(cfg, "COLLECT_STATS", False) and self.time >= self.next_sample:
@@ -281,29 +448,58 @@ class Simulation:
 
     def metrics(self):
         pending = sum(map(len, self.pending.values()))
-        return {"active": len(self.cars), "pending": pending,
-                "queue": pending + sum(c.speed < 1 for c in self.cars),
-                "generated": self.generated, "completed": self.completed,
-                "conflicts": self.conflicts,
-                "delay": round(self.total_delay / self.completed, 2) if self.completed else 0,
-                "travel": round(self.total_travel / self.completed, 2) if self.completed else 0,
-                "flow": round(self.completed * 3600 / self.time, 1) if self.time else 0}
+        return {
+            "active": len(self.cars),
+            "pending": pending,
+            "queue": pending + sum(c.speed < 1 for c in self.cars),
+            "generated": self.generated,
+            "completed": self.completed,
+            "conflicts": self.conflicts,
+            "delay": round(self.total_delay / self.completed, 2)
+            if self.completed
+            else 0,
+            "travel": round(self.total_travel / self.completed, 2)
+            if self.completed
+            else 0,
+            "flow": round(self.completed * 3600 / self.time, 1) if self.time else 0,
+        }
 
     def signals(self):
-        return {s: [[self.green(s, lane, turn) for turn in TURNS] for lane in range(3)] for s in SIDES}
+        return {
+            s: [[self.green(s, lane, turn) for turn in TURNS] for lane in range(3)]
+            for s in SIDES
+        }
 
     def snapshot(self):
         cars = []
         for car in self.cars:
             p, angle = self.position(car)
-            cars.append({"id": car.id, "x": p[0], "y": p[1], "angle": angle,
-                         "side": car.side, "turn": car.turn, "speed": round(car.speed, 1),
-                         "conflict": car.id in self.colliding})
-        return {"time": round(self.time, 2), "cars": cars, "metrics": self.metrics(),
-                "features": {"signals": hasattr(self.config, "green"),
-                             "conflicts": getattr(self.config, "COUNT_CONFLICTS", False),
-                             "stats": getattr(self.config, "COLLECT_STATS", False)},
-                "signals": self.signals(), "history": list(self.history),
-                "pending": {s: len(q) for s, q in self.pending.items()},
-                "connections": self.connections,
-                "routes": [{"key": list(r.key), "points": r.points} for r in self.routes.values()]}
+            cars.append(
+                {
+                    "id": car.id,
+                    "x": p[0],
+                    "y": p[1],
+                    "angle": angle,
+                    "side": car.side,
+                    "turn": car.turn,
+                    "speed": round(car.speed, 1),
+                    "conflict": car.id in self.colliding,
+                }
+            )
+        return {
+            "time": round(self.time, 2),
+            "cars": cars,
+            "metrics": self.metrics(),
+            "features": {
+                "signals": hasattr(self.config, "green"),
+                "conflicts": getattr(self.config, "COUNT_CONFLICTS", False),
+                "stats": getattr(self.config, "COLLECT_STATS", False),
+            },
+            "signals": self.signals(),
+            "history": list(self.history),
+            "pending": {s: len(q) for s, q in self.pending.items()},
+            "connections": self.connections,
+            "routes": [
+                {"key": list(r.key), "points": r.points} for r in self.routes.values()
+            ],
+        }
