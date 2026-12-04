@@ -145,11 +145,7 @@ class Simulation:
         value = float(self.config.ARRIVALS[side](self.arrival_rngs[side], t))
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"Интервал {side} должен быть конечным и > 0")
-        rate_multiplier = getattr(self.config, "rate_multiplier", None)
-        multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
-        if not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
-        return max(0.05, value / multiplier)
+        return max(0.05, value)
 
     def set_connections(self, connections):
         self.connections = validate_connections(connections)

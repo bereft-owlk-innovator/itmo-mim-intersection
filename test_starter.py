@@ -93,11 +93,10 @@ class StarterChecks(unittest.TestCase):
         self.assertFalse(a.green("N", 1, "straight", 18))
         self.assertTrue(b.green("N", 1, "straight", 18))
 
-    def test_demand_scale_is_rate_multiplier(self):
-        a, b = make_config(7, demand_scale=1), make_config(7, demand_scale=1.25)
-        first = a.ARRIVALS["N"](random.Random(11))
-        second = b.ARRIVALS["N"](random.Random(11))
-        self.assertAlmostEqual(first / 1.25, second)
+    def test_demand_scale_scales_interarrival_time(self):
+        a, b = Simulation(make_config(7, demand_scale=1)), Simulation(make_config(7, demand_scale=1.25))
+        for side in "NESW":
+            self.assertAlmostEqual(a.next_arrival[side] / 1.25, b.next_arrival[side])
 
     def test_peak_interval(self):
         a = make_config(7)
@@ -148,14 +147,15 @@ class StarterChecks(unittest.TestCase):
             )
         self.assertEqual(journals[0], journals[1])
 
-    def test_rate_multiplier_scales_interarrival_time(self):
-        config = make_config(7)
-        simulation = Simulation(config)
+    def test_default_demand_scale_scales_interarrival_time(self):
+        config_default = make_config(7)
+        config_scale1 = make_config(7, demand_scale=1.0)
+        simulation = Simulation(config_default)
         for index, side in enumerate("NESW"):
-            multiplier = config.rate_multiplier(side, 0)
+            multiplier = config_default.demand_scale
             self.assertEqual(multiplier, 0.95)
-            raw_interval = config.ARRIVALS[side](
-                random.Random(config.SEED * 1000 + index)
+            raw_interval = config_scale1.ARRIVALS[side](
+                random.Random(config_scale1.SEED * 1000 + index)
             )
             self.assertAlmostEqual(
                 max(0.05, raw_interval / multiplier),
@@ -225,7 +225,7 @@ class BatchRunChecks(unittest.TestCase):
             warm.row["flow_completed_per_hour"], warm.row["completed"] * 3600 / 80, 4
         )
         # Без прогрева показатели совпадают с итогами самой модели.
-        config = make_config(7)
+        config = make_config(7, demand_scale=1.0)
         sim = Simulation(config)
         for _ in range(120 * 20):
             sim.step(0.05)
@@ -340,7 +340,7 @@ class BatchRunChecks(unittest.TestCase):
         serial = evaluate(plan, [201, 202, 203], T=60, W=10)
         self.assertEqual([r["seed"] for r in serial], [201, 202, 203])
         self.assertEqual(serial, evaluate(plan, range(201, 204), T=60, W=10, workers=2))
-        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 1.0, {}))
+        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 0.95, {}))
         grid = evaluate_grid([plan, None], [201, 202], T=60, W=10, workers=2)
         self.assertEqual(
             [(r["plan_id"], r["seed"]) for r in grid],
@@ -530,6 +530,25 @@ class AcceleratedSearchChecks(unittest.TestCase):
     def test_golden_coordinate_search_never_worse_than_start(self):
         final = self.search.golden_coordinate_search(self.ev, (7, 1))
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
+
+
+class PeakChecks(unittest.TestCase):
+    def test_peak_changes_only_the_selected_arrival_stream(self):
+        peak = {"peak_approach": "E", "peak_start": 100, "peak_end": 200, "peak_multiplier": 1.5}
+        baseline = simulate(None, 301, 300, 30, demand_log=True)
+        result = simulate(None, 301, 300, 30, options=peak, demand_log=True)
+
+        def times(output, side):
+            return [row["t_born"] for row in output.demand_log if row["entry_side"] == side]
+
+        for side in "NSW":
+            self.assertEqual(times(result, side), times(baseline, side))
+        before = times(baseline, "E")
+        during = times(result, "E")
+        self.assertEqual([t for t in before if t < 100], [t for t in during if t < 100])
+        self.assertGreater(sum(100 <= t < 200 for t in during), sum(100 <= t < 200 for t in before))
+        self.assertIs(result.row["peak_enabled"], True)
+        self.assertEqual(len(summarize([baseline.row, result.row])), 2)
 
 
 if __name__ == "__main__":
