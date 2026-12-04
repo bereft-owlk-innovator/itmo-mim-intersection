@@ -158,6 +158,7 @@ TIMESERIES_COLUMNS = (
 )
 DEMAND_LOG_COLUMNS = ("vehice_id", "t_born", "entry_side", "turn")
 
+
 def _num(x):
     """42.0 -> 42, чтобы в CSV и plan_id не появлялись лишние «.0»."""
     x = float(x)
@@ -288,7 +289,7 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
         for side, generate in scenario.ARRIVALS.items()
     }
     options = options or {}
-    unknown = options.keys() - set(PEAK_KEYS)
+    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"}
     if unknown:
         raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
     if any(options.get(key) is not None for key in PEAK_KEYS):
@@ -413,17 +414,16 @@ def _quarter_means(series, T, k):
 
 def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *, timeseries=False, demand_log=False):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса.
-
-    options: None или {"phase_scheme": "two_phase" | "four_phase"}.
-    """
+    options: None или dict с 'phase_scheme' и/или PEAK_KEYS.
+     """
     plan = as_plan(plan)
     options = options or {}
-    
-    unknown = set(options) - {"phase_scheme"}
+
+    unknown = set(options) - {"phase_scheme"} - set(PEAK_KEYS)
     if unknown:
         raise ValueError(
             f"Неизвестные options: {sorted(unknown)}; "
-            f"допустимо только 'phase_scheme'"
+            f"допустимо 'phase_scheme' и {PEAK_KEYS}"
         )
     
     _check_run_args(seed, T, W)
@@ -903,7 +903,11 @@ def main(argv=None):
     if a.grid and (a.cycle, a.ns_green, a.ew_green) != (None, None, None):
         p.error("--grid несовместим с --cycle, --ns-green и --ew-green")
 
-    options = {"phase_scheme": a.phase_scheme} if a.phase_scheme else None
+    options = {"phase_scheme": a.phase_scheme} if a.phase_scheme else {}
+    peak_opts = {key: getattr(a, key) for key in PEAK_KEYS if getattr(a, key) is not None}
+    options.update(peak_opts)
+    if not options:
+        options = None
 
     try:
         plans = (
@@ -940,7 +944,6 @@ def main(argv=None):
             a.warmup,
             a.demand_scale,
             options,
-            {key: getattr(a, key) for key in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,
