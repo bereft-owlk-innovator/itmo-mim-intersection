@@ -511,6 +511,32 @@ class AcceleratedSearchChecks(unittest.TestCase):
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
 
 
+class HoldoutChecks(unittest.TestCase):
+    """T-45: выбор трёх планов по предрегистрации на синтетическом переборе."""
+
+    def test_pick_top_plans_applies_tie_break_and_removes_chosen(self):
+        from scripts import holdout
+
+        far, near = grid_plans(cycles=[120], shares=[0.7])[0], grid_plans(cycles=[110], shares=[0.7])[0]
+        rows = []
+        for plan in grid_plans():
+            level = 100 if plan == far else 101 if plan == near else 1000
+            rows += [
+                {"plan_id": plan.plan_id, "accumulated_delay_machine_sec": level + d}
+                for d in (-1, 0, 1)
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grid.csv"
+            with path.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            top = holdout.pick_top_plans(path)
+        # ДИ far и near пересекаются: побеждает ближайший к базовому; далее — узел (40; 0,50).
+        self.assertEqual(top[:2], [near, far])
+        self.assertEqual((top[2].cycle, top[2].ns_green), (40, 17))
+
+
 class PeakChecks(unittest.TestCase):
     def test_peak_changes_only_the_selected_arrival_stream(self):
         peak = {"peak_approach": "E", "peak_start": 100, "peak_end": 200, "peak_multiplier": 1.5}
