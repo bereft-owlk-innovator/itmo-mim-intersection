@@ -35,7 +35,7 @@ from stats import confidence_interval, t_critical  # noqa: F401 (t_critical ре
 DT = 0.05
 STEPS_PER_SECOND = round(1 / DT)
 MIN_HORIZON, MAX_HORIZON = (
-    60,
+    30,
     3600,
 )  # границы горизонта для CLI; API принимает 1..MAX_HORIZON
 MIN_GREEN = 6
@@ -265,8 +265,8 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
     if not getattr(scenario, "COUNT_CONFLICTS", False):
         raise ValueError("Для сравнения нужна COUNT_CONFLICTS = True")
-    if not (0.5 <= demand_scale <= 1.5):
-        raise ValueError("demand_scale должен быть от 0.5 до 1.5")
+    if not (0.1 <= demand_scale <= 1.5):
+        raise ValueError("demand_scale должен быть от 0.1 до 1.5")
     config = SimpleNamespace(
         **{
             name: value
@@ -283,11 +283,8 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     config.DEMAND_LOG_LIMIT = (
         None  # по умолчанию журнал хранит только 900 последних записей
     )
-    # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
-    config.ARRIVALS = {
-        side: (lambda rng, generate=generate: generate(rng) / demand_scale)
-        for side, generate in scenario.ARRIVALS.items()
-    }
+    # Интервалы прибытия делит на demand_scale Simulation.interval.
+    config.demand_scale = demand_scale
     options = options or {}
     unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"}
     if unknown:
@@ -322,7 +319,7 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
 
 
 def make_config(
-    seed, ns_green=None, cycle=None, demand_scale=1.0, ew_green=None,
+    seed, ns_green=None, cycle=None, demand_scale=scenario.demand_scale, ew_green=None,
     clearance=None, phase_scheme=None,
 ):
     return _config_for(
@@ -412,10 +409,20 @@ def _quarter_means(series, T, k):
     return result
 
 
-def simulate(plan, seed, T, W, demand_scale=1.0, options=None, *, timeseries=False, demand_log=False):
+def simulate(
+    plan,
+    seed,
+    T,
+    W,
+    demand_scale=scenario.demand_scale,
+    options=None,
+    *,
+    timeseries=False,
+    demand_log=False,
+):
     """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса.
     options: None или dict с 'phase_scheme' и/или PEAK_KEYS.
-     """
+    """
     plan = as_plan(plan)
     options = options or {}
 
@@ -540,8 +547,19 @@ def _run_task(task):
     return index, simulate(*args, **kwargs)
 
 
-def run_batch(plans, seeds, T, W, demand_scale=1.0, options=None, *, workers=1, 
-              timeseries=False, demand_log=False, progress=None):
+def run_batch(
+    plans,
+    seeds,
+    T,
+    W,
+    demand_scale=scenario.demand_scale,
+    options=None,
+    *,
+    workers=1,
+    timeseries=False,
+    demand_log=False,
+    progress=None,
+):
     """Все пары (план, SEED); результаты в порядке «план, затем SEED» при любом workers.
 
     workers=1 — в этом процессе, workers=None — по числу ядер. Журнал спроса не зависит
@@ -585,7 +603,7 @@ def run_batch(plans, seeds, T, W, demand_scale=1.0, options=None, *, workers=1,
     return outputs
 
 
-def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=1):
+def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=scenario.demand_scale, options=None, workers=1):
     """Строки run_once для плана — по одной на SEED, в порядке seeds. Для скриптов З4–З6."""
     return [
         o.row
@@ -594,7 +612,7 @@ def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, work
 
 
 def evaluate_grid(
-    plans, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=None
+    plans, seeds, *, T=3600, W=300, demand_scale=scenario.demand_scale, options=None, workers=None
 ):
     """Как evaluate для набора планов; плоский список строк, порядок «план, затем SEED»."""
     return [
@@ -769,8 +787,9 @@ def build_parser():
     p.add_argument(
         "--demand-scale",
         type=float,
-        default=1.0,
-        help="множитель интенсивности всех входящих потоков, 0.5..1.5 (1.0)",
+        default=scenario.demand_scale,
+        help="множитель интенсивности всех входящих потоков, 0.1..1.5 "
+        "(scenario.py: demand_scale)",
     )
     p.add_argument(
         "--grid",
@@ -894,8 +913,8 @@ def main(argv=None):
         )
     if a.cycle is not None and not (24 <= a.cycle <= 180):
         p.error("Требуется 24 <= cycle <= 180")
-    if not (0.5 <= a.demand_scale <= 1.5):
-        p.error("Требуется 0.5 <= demand-scale <= 1.5")
+    if not (0.1 <= a.demand_scale <= 1.5):
+        p.error("Требуется 0.1 <= demand-scale <= 1.5")
     if a.workers is not None and a.workers < 1:
         p.error("Требуется workers >= 1")
     if a.tag is not None and not re.fullmatch(r"[\w.-]+", a.tag):

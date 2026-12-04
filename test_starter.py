@@ -94,11 +94,10 @@ class StarterChecks(unittest.TestCase):
         self.assertFalse(a.green("N", 1, "straight", 18))
         self.assertTrue(b.green("N", 1, "straight", 18))
 
-    def test_demand_scale_is_rate_multiplier(self):
-        a, b = make_config(7, demand_scale=1), make_config(7, demand_scale=1.25)
-        first = a.ARRIVALS["N"](random.Random(11))
-        second = b.ARRIVALS["N"](random.Random(11))
-        self.assertAlmostEqual(first / 1.25, second)
+    def test_demand_scale_scales_interarrival_time(self):
+        a, b = Simulation(make_config(7, demand_scale=1)), Simulation(make_config(7, demand_scale=1.25))
+        for side in "NESW":
+            self.assertAlmostEqual(a.next_arrival[side] / 1.25, b.next_arrival[side])
 
     def test_conservation_and_reproducibility(self):
         config = make_config(7)
@@ -129,11 +128,11 @@ class StarterChecks(unittest.TestCase):
             )
         self.assertEqual(journals[0], journals[1])
 
-    def test_rate_multiplier_scales_interarrival_time(self):
+    def test_default_demand_scale_scales_interarrival_time(self):
         config = make_config(7)
         simulation = Simulation(config)
         for index, side in enumerate("NESW"):
-            multiplier = config.rate_multiplier(side, 0)
+            multiplier = config.demand_scale
             self.assertEqual(multiplier, 0.95)
             raw_interval = config.ARRIVALS[side](
                 random.Random(config.SEED * 1000 + index)
@@ -256,7 +255,7 @@ class BatchRunChecks(unittest.TestCase):
             warm.row["flow_completed_per_hour"], warm.row["completed"] * 3600 / 80, 4
         )
         # Без прогрева показатели совпадают с итогами самой модели.
-        config = make_config(7)
+        config = make_config(7, demand_scale=1.0)
         sim = Simulation(config)
         for _ in range(120 * 20):
             sim.step(0.05)
@@ -371,7 +370,7 @@ class BatchRunChecks(unittest.TestCase):
         serial = evaluate(plan, [201, 202, 203], T=60, W=10)
         self.assertEqual([r["seed"] for r in serial], [201, 202, 203])
         self.assertEqual(serial, evaluate(plan, range(201, 204), T=60, W=10, workers=2))
-        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 1.0, {}))
+        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 0.95, {}))
         grid = evaluate_grid([plan, None], [201, 202], T=60, W=10, workers=2)
         self.assertEqual(
             [(r["plan_id"], r["seed"]) for r in grid],
@@ -561,6 +560,32 @@ class AcceleratedSearchChecks(unittest.TestCase):
     def test_golden_coordinate_search_never_worse_than_start(self):
         final = self.search.golden_coordinate_search(self.ev, (7, 1))
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
+
+
+class HoldoutChecks(unittest.TestCase):
+    """T-45: выбор трёх планов по предрегистрации на синтетическом переборе."""
+
+    def test_pick_top_plans_applies_tie_break_and_removes_chosen(self):
+        from scripts import holdout
+
+        far, near = grid_plans(cycles=[120], shares=[0.7])[0], grid_plans(cycles=[110], shares=[0.7])[0]
+        rows = []
+        for plan in grid_plans():
+            level = 100 if plan == far else 101 if plan == near else 1000
+            rows += [
+                {"plan_id": plan.plan_id, "accumulated_delay_machine_sec": level + d}
+                for d in (-1, 0, 1)
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grid.csv"
+            with path.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            top = holdout.pick_top_plans(path)
+        # ДИ far и near пересекаются: побеждает ближайший к базовому; далее — узел (40; 0,50).
+        self.assertEqual(top[:2], [near, far])
+        self.assertEqual((top[2].cycle, top[2].ns_green), (40, 17))
 
 
 class PeakChecks(unittest.TestCase):

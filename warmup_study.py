@@ -7,6 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+import scenario
 from batch_runs import make_config
 from simulation import Simulation
 
@@ -15,7 +16,7 @@ from simulation import Simulation
 DT = 0.05
 T = 3600                         # горизонт, секунды (≥1800 — требование)
 SEEDS = list(range(101, 111))    # 101..110
-DEMAND = 1.10                    # множитель своего варианта! Проверь таблицу 3
+DEMAND = scenario.demand_scale   # множитель спроса варианта команды
 W_CANDIDATE = 300                # предварительный W (≥300 — требование)
 SAMPLE_EVERY = 1.0               # секунд между точками графика
 WINDOW = 30                      # окно скользящего среднего, секунд
