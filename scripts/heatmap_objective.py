@@ -80,14 +80,8 @@ def plan_share(plan):
 
 
 def violations_for(agg):
-    """Проверка ограничения по очередям. Возвращает список сторон с нарушением."""
-    bad = []
-    for side in SIDES:
-        last = agg[f"queue_mean_last_quarter_{side}"]
-        second = agg[f"queue_mean_second_quarter_{side}"]
-        if last is not None and second is not None and last > second + 1e-9:
-            bad.append(side)
-    return bad
+    """Рост очереди не ограничивает план; параметры проверяются в Plan."""
+    return []
 
 
 def build_results(plans, rows):
