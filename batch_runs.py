@@ -1001,7 +1001,7 @@ def main(argv=None):
             a.warmup,
             a.demand_scale,
             options,
-            {k: getattr(a, k) for k in PEAK_KEYS},
+            # {k: getattr(a, k) for k in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,
