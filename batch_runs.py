@@ -119,6 +119,8 @@ _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
 PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
 
+#OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
+
 SUMMARY_GROUP_KEYS = (
     "plan_id",
     "phase_scheme",
@@ -244,23 +246,45 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
     return plans
 
 
+def scale_interval(t_start, duration, side, demand_scale=scenario.demand_scale, demand_peak_config=None):
+    duration /= demand_scale
+    if t_start is None or demand_peak_config is None or side != demand_peak_config["peak_approach"]: return duration
+
+    peak_start = max(0, demand_peak_config["peak_start"] - t_start)
+    peak_end = max(0, demand_peak_config["peak_end"] - t_start)
+    peak_multiplier = demand_peak_config["peak_multiplier"]
+
+    if duration <= peak_start: return duration
+    duration -= peak_start
+    if duration <= (peak_end - peak_start) * peak_multiplier: return peak_start + duration / peak_multiplier
+    duration -= (peak_end - peak_start) * peak_multiplier
+
+    return peak_end + duration
+
 # ------------------------------------------------------------------- конфигурация
-
-
-def _scale_peak_interval(t, interval, start, end, factor):
-    """Расходует базовый интервал с учётом интенсивности по обе стороны границ пика."""
-    before = max(0, start - t)
-    if interval <= before or t >= end or factor == 1:
-        return interval
-    during = end - max(t, start)
-    remaining = interval - before
-    if remaining <= during * factor:
-        return before + remaining / factor
-    return before + during + (remaining - during * factor)
-
 
 def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
+    peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
+    if options:
+        supplied = [options.get(key) is not None for key in peak_keys]
+        if any(supplied):
+            if not all(supplied):
+                raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
+            if options["peak_approach"] not in list(scenario.SIDES):
+                raise ValueError("Недопустимое значение peak_approach")
+            start, end, multiplier = (options[key] for key in
+                                    ("peak_start", "peak_end", "peak_multiplier"))
+            if not all(isinstance(value, (int, float)) and math.isfinite(value)
+                    for value in (start, end, multiplier)):
+                raise ValueError("Время и множитель пикового спроса должны быть конечными числами")
+            if not 0 <= start < end:
+                raise ValueError("Требуется 0 <= peak_start < peak_end")
+            if not 0.5 <= multiplier <= 1.5:
+                raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
+            demand_peak_config = {k: options[k] for k in peak_keys}
+        else: demand_peak_config = None
+    else: demand_peak_config = None
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
     if not getattr(scenario, "COUNT_CONFLICTS", False):
@@ -299,6 +323,11 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
         config.scale_arrival_interval = lambda side, t, interval: (
             _scale_peak_interval(t, interval, start, end, factor) if side == approach else interval
         )
+    # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
+    config.ARRIVALS = {
+        side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_scale, demand_peak_config))
+        for side, generate in scenario.ARRIVALS.items()
+    }
     # Исходная функция scenario.green читает параметры из файла. Для пакетных
     # запусков используем эквивалентный закон с параметрами текущего прогона.
     config.green = lambda side, lane, turn, t: scenario.signal_for(
@@ -320,11 +349,11 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
 
 def make_config(
     seed, ns_green=None, cycle=None, demand_scale=scenario.demand_scale, ew_green=None,
-    clearance=None, phase_scheme=None,
+    clearance=None, phase_scheme=None, options=None
 ):
     return _config_for(
         seed, make_plan(cycle, ns_green, ew_green, clearance),
-        demand_scale, phase_scheme=phase_scheme,
+        demand_scale, options, phase_scheme=phase_scheme,
     )
 
 
@@ -433,6 +462,11 @@ def simulate(
             f"допустимо 'phase_scheme' и {PEAK_KEYS}"
         )
     
+    if options:
+        extra_keys = [k for k in options.keys() if k not in PEAK_KEYS]
+        if extra_keys:
+            raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
+    
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
     config = _config_for(seed, plan, demand_scale, options, phase_scheme=options.get("phase_scheme"))
@@ -495,9 +529,10 @@ def simulate(
         if completed
         else None,
     )
-    if hasattr(config, "scale_arrival_interval"):
-        row.update((key, options[key]) for key in PEAK_KEYS)
-        row["peak_enabled"] = True
+    if options:
+        row.update(options)
+        if all(options.get(key) is not None for key in PEAK_KEYS):
+            row["peak_enabled"] = True
     for side in SIDES:
         side_queue = [q[side] for q in observed]
         side_delays = [d for s, d in delays if s == side]
@@ -849,10 +884,11 @@ def build_parser():
     p.add_argument(
         "--no-demand-log", action="store_true", help="не писать журнал входного спроса"
     )
-    p.add_argument("--peak-approach", choices=tuple(SIDES))
-    p.add_argument("--peak-start", type=_seconds)
-    p.add_argument("--peak-end", type=_seconds)
-    p.add_argument("--peak-factor", "--peak-multiplier", dest="peak_multiplier", type=float)
+    p.add_argument("--peak-start", type=int, help="Время начала пиковового спроса")
+    p.add_argument("--peak-approach", choices=list(scenario.SIDES), help="Сторона с которой происходит пиковый спрос")
+    p.add_argument("--peak-end", type=int, help="Время начала пиковового спроса")
+    p.add_argument("--peak-factor", "--peak-multiplier", dest="peak_multiplier", type=float,
+                   help="Множитель интенсивности при пиковом спроса (0.5–1.5)")
     return p
 
 
@@ -915,6 +951,8 @@ def main(argv=None):
         p.error("Требуется 24 <= cycle <= 180")
     if not (0.1 <= a.demand_scale <= 1.5):
         p.error("Требуется 0.1 <= demand-scale <= 1.5")
+    if a.peak_multiplier is not None and not (0.5 <= a.peak_multiplier <= 1.5):
+        p.error("Требуется 0.5 <= peak-multiplier <= 1.5")
     if a.workers is not None and a.workers < 1:
         p.error("Требуется workers >= 1")
     if a.tag is not None and not re.fullmatch(r"[\w.-]+", a.tag):
@@ -963,6 +1001,7 @@ def main(argv=None):
             a.warmup,
             a.demand_scale,
             options,
+            {k: getattr(a, k) for k in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,

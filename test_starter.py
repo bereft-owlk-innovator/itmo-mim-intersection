@@ -99,6 +99,26 @@ class StarterChecks(unittest.TestCase):
         for side in "NESW":
             self.assertAlmostEqual(a.next_arrival[side] / 1.25, b.next_arrival[side])
 
+    def test_peak_interval(self):
+        a = make_config(7)
+        interval = a.ARRIVALS["N"](random.Random(11))
+        b = make_config(7, options={"peak_start": interval / 2, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_b = b.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 2 / 1.5, interval_b - interval / 2)
+        c = make_config(7, options={"peak_start": 0, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_c = c.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 1.5, interval_c)
+        d = make_config(7, options={"peak_start": 0, "peak_end": interval / 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_d = d.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval * 0.75, interval_d)
+        e = make_config(7, options={"peak_start": 0, "peak_end": 1, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_e = e.ARRIVALS["N"](random.Random(11), 1)
+        self.assertAlmostEqual(interval, interval_e)
+        f = make_config(7, options={"peak_start": interval, "peak_end": interval * 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_f = f.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval, interval_f)
+
+
     def test_conservation_and_reproducibility(self):
         config = make_config(7)
         simulation = Simulation(config)
@@ -129,13 +149,14 @@ class StarterChecks(unittest.TestCase):
         self.assertEqual(journals[0], journals[1])
 
     def test_default_demand_scale_scales_interarrival_time(self):
-        config = make_config(7)
-        simulation = Simulation(config)
+        config_default = make_config(7)
+        config_scale1 = make_config(7, demand_scale=1.0)
+        simulation = Simulation(config_default)
         for index, side in enumerate("NESW"):
-            multiplier = config.demand_scale
+            multiplier = config_default.demand_scale
             self.assertEqual(multiplier, 0.95)
-            raw_interval = config.ARRIVALS[side](
-                random.Random(config.SEED * 1000 + index)
+            raw_interval = config_scale1.ARRIVALS[side](
+                random.Random(config_scale1.SEED * 1000 + index)
             )
             self.assertAlmostEqual(
                 max(0.05, raw_interval / multiplier),
@@ -605,11 +626,6 @@ class PeakChecks(unittest.TestCase):
         self.assertGreater(sum(100 <= t < 200 for t in during), sum(100 <= t < 200 for t in before))
         self.assertIs(result.row["peak_enabled"], True)
         self.assertEqual(len(summarize([baseline.row, result.row])), 2)
-
-    def test_peak_interval_integrates_across_both_boundaries(self):
-        scale = batch_runs._scale_peak_interval
-        self.assertEqual(scale(8, 8, 10, 14, 1.5), 6)
-        self.assertEqual(scale(8, 10, 10, 14, 1.5), 8)
 
 
 if __name__ == "__main__":
