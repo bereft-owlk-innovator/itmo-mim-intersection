@@ -114,6 +114,7 @@ _METRIC_KEYS = (
     "peak_max_queue",
     "peak_recovery_time_sec",
     "adaptive_green_extensions",
+    "pet_conflicts",
 )
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
@@ -390,6 +391,7 @@ def _counters(sim):
         completed=sim.completed,
         conflicts=sim.conflicts,
         delay=sim.total_delay,
+        pet_conflicts=sim.pet.count if sim.pet is not None else None,
     )
 
 
