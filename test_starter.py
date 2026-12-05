@@ -6,6 +6,7 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import scenario
 import batch_runs
@@ -24,6 +25,7 @@ from batch_runs import (
     t_critical,
 )
 import stats
+from pet import PostEncroachment
 from simulation import Simulation, Car
 from unittest.mock import patch
 
@@ -52,7 +54,7 @@ class StarterChecks(unittest.TestCase):
             queue_mean_second_quarter_S queue_mean_second_quarter_W
             objective_value webster_cycle_sec webster_lost_time_sec
             webster_flow_ratio conflicts_by_phase peak_max_queue
-            peak_recovery_time_sec adaptive_green_extensions
+            peak_recovery_time_sec adaptive_green_extensions pet_conflicts
         """.split()
         )
 

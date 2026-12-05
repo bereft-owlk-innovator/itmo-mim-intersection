@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import math
 import random
 
+from pet import PostEncroachment
+
 SIDES = "NESW"
 TURNS = ("left", "straight", "right")
 STOP = 364.0
@@ -157,6 +159,7 @@ class Simulation:
     def set_connections(self, connections):
         self.connections = validate_connections(connections)
         self.routes = {tuple(c): Route(c) for c in self.connections}
+        self.pet = PostEncroachment(self.routes.values()) if getattr(self.config, "PHYSICS", None) == "pet" else None
 
     def green(self, side, lane, turn):
         """Без функции светофора движение ничем не регулируется."""
@@ -251,6 +254,8 @@ class Simulation:
                     if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
                         limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
                 car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
+                if self.pet is not None:
+                    self.pet.advance(car.route.key, old_s, car.s, self.time, dt)
                 if car.s >= car.route.length:
                     old_s -= car.route.length
                     car.stage, car.s = "exit", 0.0
@@ -282,6 +287,8 @@ class Simulation:
         self.conflicts += len(pairs-self.contact_pairs)
         self.contact_pairs = pairs
         self.colliding = {i for pair in pairs for i in pair}
+        if self.pet is not None:
+            self.pet.finish_step()
         if getattr(cfg, "COLLECT_STATS", False) and self.time >= self.next_sample:
             self.history.append({"t": round(self.time, 1), **self.metrics()})
             self.next_sample = self.time + 1
