@@ -19,7 +19,7 @@ INITIAL_CONNECTIONS = [
 # Средние интервалы поступления (с). Не меняйте до сравнения светофоров.
 MEAN_ARRIVAL_SECONDS = {"N": 2.4, "E": 3.2, "S": 2.4, "W": 3.2}
 ARRIVALS = {
-    side: (lambda rng, mean=mean: rng.expovariate(1 / mean))
+    side: (lambda rng, t=None, mean=mean: rng.expovariate(1 / mean))
     for side, mean in MEAN_ARRIVAL_SECONDS.items()
 }
 

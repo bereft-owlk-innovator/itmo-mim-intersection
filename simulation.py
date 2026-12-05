@@ -142,16 +142,9 @@ class Simulation:
     def interval(self, side, t=None):
         if t is None:
             t = self.time
-        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side]))
+        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side], t))
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"Интервал {side} должен быть конечным и > 0")
-        demand_scale = float(getattr(self.config, "demand_scale", 1.0))
-        if not math.isfinite(demand_scale) or demand_scale <= 0:
-            raise ValueError("demand_scale должен быть конечным и > 0")
-        value /= demand_scale
-        scale_interval = getattr(self.config, "scale_arrival_interval", None)
-        if scale_interval is not None:
-            value = scale_interval(side, t, value)
         return max(0.05, value)
 
     def set_connections(self, connections):
