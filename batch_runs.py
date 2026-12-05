@@ -461,11 +461,13 @@ def simulate(
             f"Неизвестные options: {sorted(unknown)}; "
             f"допустимо 'phase_scheme' и {PEAK_KEYS}"
         )
-    
+
+    '''
     if options:
         extra_keys = [k for k in options.keys() if k not in PEAK_KEYS]
         if extra_keys:
             raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
+    '''
     
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
