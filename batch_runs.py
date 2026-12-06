@@ -517,7 +517,7 @@ def simulate(
     conflicts = end.conflicts - start.conflicts
     row = dict.fromkeys(_RUN_ONCE_RESULT_KEYS)
     row.update(
-        run_id=f"{plan.plan_id}-{config.PHASE_SCHEME}-seed-{seed}",
+        run_id=f"{plan.plan_id}-{config.PHASE_SCHEME}-{config.CONTROLLER}-seed-{seed}",
         plan_id=plan.plan_id,
         seed=seed,
         T=T,
