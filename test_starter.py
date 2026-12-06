@@ -142,6 +142,29 @@ class StarterChecks(unittest.TestCase):
                 simulation.next_arrival[side],
             )
 
+    def test_conflicts(self):
+        config = make_config(7, phase_scheme="two_phase")
+        simulation = Simulation(config)
+
+        def is_expected(c):
+            (s1_from, _, s1_to, _), (s2_from, _, s2_to, _) = c
+            s1_from = scenario.SIDES.index(s1_from)
+            s1_to = scenario.SIDES.index(s1_to)
+            s2_from = scenario.SIDES.index(s2_from)
+            s2_to = scenario.SIDES.index(s2_to)
+            return ((4 + s1_from - s2_from) % 4 == 2 and
+                ((4 + s1_to - s1_from) % 4 == 1 and (4 + s2_to - s2_from) % 4 == 2 or
+                (4 + s2_to - s2_from) % 4 == 1 and (4 + s1_to - s1_from) % 4 == 2))
+
+        conflicts = simulation.get_conflicting_connections()
+        extra_conflicts = [c for c in conflicts if not is_expected(c)]
+        self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=two_phase:\n" + '\n'.join(extra_conflicts))
+        
+        config = make_config(7, phase_scheme="four_phase")
+        simulation = Simulation(config)
+        extra_conflicts = simulation.get_conflicting_connections()
+        self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=four_phase:\n" + '\n'.join(extra_conflicts))
+()
 
 class BatchRunChecks(unittest.TestCase):
     def test_plan_resolution(self):

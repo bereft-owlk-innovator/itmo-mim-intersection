@@ -89,6 +89,99 @@ class Route:
         portion = max(0, min(1, (distance-self.lengths[index]) / (self.lengths[index+1]-self.lengths[index])))
         return [a[k] + (b[k]-a[k])*portion for k in range(2)], math.atan2(b[1]-a[1], b[0]-a[0])
 
+    def distance(self, route):
+        def segments(points): return zip(points, points[1:])
+        def segment_distance_squared(a1, a2, b1, b2):
+            eps = 1e-12
+
+            ux = a2[0] - a1[0]
+            uy = a2[1] - a1[1]
+
+            vx = b2[0] - b1[0]
+            vy = b2[1] - b1[1]
+
+            wx = a1[0] - b1[0]
+            wy = a1[1] - b1[1]
+
+            a = ux * ux + uy * uy
+            b = ux * vx + uy * vy
+            c = vx * vx + vy * vy
+            d = ux * wx + uy * wy
+            e = vx * wx + vy * wy
+
+            if a <= eps:
+                # Первый отрезок вырожден в точку
+                s = 0.0
+                t = e / c if c > eps else 0.0
+
+                if t < 0.0:
+                    t = 0.0
+                elif t > 1.0:
+                    t = 1.0
+
+            elif c <= eps:
+                # Второй отрезок вырожден в точку
+                t = 0.0
+                s = -d / a
+
+                if s < 0.0:
+                    s = 0.0
+                elif s > 1.0:
+                    s = 1.0
+
+            else:
+                denom = a * c - b * b
+
+                if denom > eps:
+                    s = (b * e - c * d) / denom
+
+                    if s < 0.0:
+                        s = 0.0
+                    elif s > 1.0:
+                        s = 1.0
+                else:
+                    # Почти параллельны
+                    s = 0.0
+
+                t = b * s + e
+
+                if t < 0.0:
+                    t = 0.0
+                    s = -d / a
+
+                    if s < 0.0:
+                        s = 0.0
+                    elif s > 1.0:
+                        s = 1.0
+
+                elif t > c:
+                    t = 1.0
+                    s = (b - d) / a
+
+                    if s < 0.0:
+                        s = 0.0
+                    elif s > 1.0:
+                        s = 1.0
+
+                else:
+                    t /= c
+
+            dx = wx + s * ux - t * vx
+            dy = wy + s * uy - t * vy
+
+            return dx * dx + dy * dy
+
+        best = float('inf')
+        for a1, a2 in segments(self.points):
+            for b1, b2 in segments(route.points):
+                d = segment_distance_squared(a1, a2, b1, b2)
+                if d < best:
+                    best = d
+                    if best <= 1e-12:
+                        return 0.0
+
+        return math.sqrt(best)
+
 
 @dataclass
 class Car:
@@ -150,6 +243,25 @@ class Simulation:
         if not math.isfinite(multiplier) or multiplier <= 0:
             raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
         return max(0.05, value / multiplier)
+
+    def get_conflicting_connections(self, config):
+        routes_by_side = {s: [] for s in SIDES}
+        for (s, _, _, _), r in self.routes:
+            routes_by_side[s].append(r)
+
+        scheme = getattr(config, "PHASE_SCHEME", "two_phase")
+        n = 1 if config.SIGNAL_MODE == "off" else 2 if scheme == "two_phase" else 4 if scheme == "four_phase" else None
+        if n is None:
+            raise ValueError(
+                f"Неизвестная PHASE_SCHEME: {scheme!r}; допустимо {config.PHASE_SCHEMES}"
+            )
+        conflicts_sides = [(SIDES[i1], SIDES[i2]) for i1 in range(len(SIDES)) for i2 in range(i1, len(SIDES)) if i1 % n == i2 % n]
+
+        result = []
+        for s1, s2 in conflicts_sides:
+            result += [(r1.key, r2.key) for r1 in routes_by_side[s1] for r2 in routes_by_side[s2] if r1.distance(r2) < 15]
+
+        return result
 
     def set_connections(self, connections):
         self.connections = validate_connections(connections)
