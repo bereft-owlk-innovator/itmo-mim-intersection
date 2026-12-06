@@ -27,7 +27,7 @@
 
 ## Базовый план, контрольная серия
 
-План `CYCLE=42, NS_GREEN=18, EW_GREEN=18, CLEARANCE=3`, `T = 3600`, `W = 300`, SEED `101–110`, `demand_scale = 1`:
+План `CYCLE=42, NS_GREEN=18, EW_GREEN=18, CLEARANCE=3`, `T = 3600`, `W = 300`, SEED `101–110`, `demand_scale = 0.95`:
 
 ```sh
 uv run python batch_runs.py --seconds 3600 --warmup 300 --seeds 101-110 --timeseries --tag t22-control

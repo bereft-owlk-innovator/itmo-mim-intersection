@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import math
 import random
 
+from pet import PostEncroachment
+
 SIDES = "NESW"
 TURNS = ("left", "straight", "right")
 STOP = 364.0
@@ -235,18 +237,15 @@ class Simulation:
     def interval(self, side, t=None):
         if t is None:
             t = self.time
-        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side]))
+        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side], t))
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"Интервал {side} должен быть конечным и > 0")
-        rate_multiplier = getattr(self.config, "rate_multiplier", None)
-        multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
-        if not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError(f"Множитель интенсивности {side} должен быть конечным и > 0")
-        return max(0.05, value / multiplier)
+        return max(0.05, value)
 
-    def get_conflicting_connections(self, config):
+    def get_conflicting_connections(self):
+        config = self.config
         routes_by_side = {s: [] for s in SIDES}
-        for (s, _, _, _), r in self.routes:
+        for (s, _, _, _), r in self.routes.items():
             routes_by_side[s].append(r)
 
         scheme = getattr(config, "PHASE_SCHEME", "two_phase")
@@ -259,13 +258,14 @@ class Simulation:
 
         result = []
         for s1, s2 in conflicts_sides:
-            result += [(r1.key, r2.key) for r1 in routes_by_side[s1] for r2 in routes_by_side[s2] if r1.distance(r2) < 15]
+            result += [(r1.key, r2.key) for r1 in routes_by_side[s1] for r2 in routes_by_side[s2] if not r1 is r2 and r1.distance(r2) < 15]
 
         return result
 
     def set_connections(self, connections):
         self.connections = validate_connections(connections)
         self.routes = {tuple(c): Route(c) for c in self.connections}
+        self.pet = PostEncroachment(self.routes.values()) if getattr(self.config, "PHYSICS", None) == "pet" else None
 
     def green(self, side, lane, turn):
         """Без функции светофора движение ничем не регулируется."""
@@ -360,6 +360,8 @@ class Simulation:
                     if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
                         limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
                 car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
+                if self.pet is not None:
+                    self.pet.advance(car.route.key, old_s, car.s, self.time, dt)
                 if car.s >= car.route.length:
                     old_s -= car.route.length
                     car.stage, car.s = "exit", 0.0
@@ -391,6 +393,8 @@ class Simulation:
         self.conflicts += len(pairs-self.contact_pairs)
         self.contact_pairs = pairs
         self.colliding = {i for pair in pairs for i in pair}
+        if self.pet is not None:
+            self.pet.finish_step()
         if getattr(cfg, "COLLECT_STATS", False) and self.time >= self.next_sample:
             self.history.append({"t": round(self.time, 1), **self.metrics()})
             self.next_sample = self.time + 1

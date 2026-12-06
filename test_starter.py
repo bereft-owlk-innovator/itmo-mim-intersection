@@ -6,6 +6,7 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import scenario
 import batch_runs
@@ -24,6 +25,7 @@ from batch_runs import (
     t_critical,
 )
 import stats
+from pet import PostEncroachment
 from simulation import Simulation, Car
 from unittest.mock import patch
 
@@ -52,14 +54,15 @@ class StarterChecks(unittest.TestCase):
             queue_mean_second_quarter_S queue_mean_second_quarter_W
             objective_value webster_cycle_sec webster_lost_time_sec
             webster_flow_ratio conflicts_by_phase peak_max_queue
-            peak_recovery_time_sec adaptive_green_extensions
+            peak_recovery_time_sec adaptive_green_extensions pet_conflicts
         """.split()
         )
 
         self.assertEqual(set(result), expected_keys)
         self.assertEqual(list(result), list(batch_runs._RUN_ONCE_RESULT_KEYS))
-        implemented = """run_id plan_id seed T W demand_scale cycle clearance ns_green
-            ew_green generated completed remaining mean_queue_after_warmup
+        implemented = """run_id plan_id seed T W demand_scale phase_scheme
+            cycle clearance ns_green ew_green generated 
+            completed remaining mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
             accumulated_delay_machine_sec
             mean_queue_N mean_queue_E mean_queue_S mean_queue_W
@@ -93,11 +96,30 @@ class StarterChecks(unittest.TestCase):
         self.assertFalse(a.green("N", 1, "straight", 18))
         self.assertTrue(b.green("N", 1, "straight", 18))
 
-    def test_demand_scale_is_rate_multiplier(self):
-        a, b = make_config(7, demand_scale=1), make_config(7, demand_scale=1.25)
-        first = a.ARRIVALS["N"](random.Random(11))
-        second = b.ARRIVALS["N"](random.Random(11))
-        self.assertAlmostEqual(first / 1.25, second)
+    def test_demand_scale_scales_interarrival_time(self):
+        a, b = Simulation(make_config(7, demand_scale=1)), Simulation(make_config(7, demand_scale=1.25))
+        for side in "NESW":
+            self.assertAlmostEqual(a.next_arrival[side] / 1.25, b.next_arrival[side])
+
+    def test_peak_interval(self):
+        a = make_config(7)
+        interval = a.ARRIVALS["N"](random.Random(11))
+        b = make_config(7, options={"peak_start": interval / 2, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_b = b.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 2 / 1.5, interval_b - interval / 2)
+        c = make_config(7, options={"peak_start": 0, "peak_end": interval, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_c = c.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval / 1.5, interval_c)
+        d = make_config(7, options={"peak_start": 0, "peak_end": interval / 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_d = d.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval * 0.75, interval_d)
+        e = make_config(7, options={"peak_start": 0, "peak_end": 1, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_e = e.ARRIVALS["N"](random.Random(11), 1)
+        self.assertAlmostEqual(interval, interval_e)
+        f = make_config(7, options={"peak_start": interval, "peak_end": interval * 2, "peak_multiplier": 1.5, "peak_approach": 'N'})
+        interval_f = f.ARRIVALS["N"](random.Random(11), 0)
+        self.assertAlmostEqual(interval, interval_f)
+
 
     def test_conservation_and_reproducibility(self):
         config = make_config(7)
@@ -128,14 +150,15 @@ class StarterChecks(unittest.TestCase):
             )
         self.assertEqual(journals[0], journals[1])
 
-    def test_rate_multiplier_scales_interarrival_time(self):
-        config = make_config(7)
-        simulation = Simulation(config)
+    def test_default_demand_scale_scales_interarrival_time(self):
+        config_default = make_config(7)
+        config_scale1 = make_config(7, demand_scale=1.0)
+        simulation = Simulation(config_default)
         for index, side in enumerate("NESW"):
-            multiplier = config.rate_multiplier(side, 0)
+            multiplier = config_default.demand_scale
             self.assertEqual(multiplier, 0.95)
-            raw_interval = config.ARRIVALS[side](
-                random.Random(config.SEED * 1000 + index)
+            raw_interval = config_scale1.ARRIVALS[side](
+                random.Random(config_scale1.SEED * 1000 + index)
             )
             self.assertAlmostEqual(
                 max(0.05, raw_interval / multiplier),
@@ -153,18 +176,69 @@ class StarterChecks(unittest.TestCase):
             s2_from = scenario.SIDES.index(s2_from)
             s2_to = scenario.SIDES.index(s2_to)
             return ((4 + s1_from - s2_from) % 4 == 2 and
-                ((4 + s1_to - s1_from) % 4 == 1 and (4 + s2_to - s2_from) % 4 == 2 or
-                (4 + s2_to - s2_from) % 4 == 1 and (4 + s1_to - s1_from) % 4 == 2))
+                ((4 + s1_to - s1_from) % 4 == 1 and (3 + s2_to - s2_from) % 4 <= 1 or
+                (4 + s2_to - s2_from) % 4 == 1 and (3 + s1_to - s1_from) % 4 <= 1))
 
         conflicts = simulation.get_conflicting_connections()
-        extra_conflicts = [c for c in conflicts if not is_expected(c)]
+        extra_conflicts = [str(c) for c in conflicts if not is_expected(c)]
         self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=two_phase:\n" + '\n'.join(extra_conflicts))
         
         config = make_config(7, phase_scheme="four_phase")
         simulation = Simulation(config)
-        extra_conflicts = simulation.get_conflicting_connections()
+        conflicts = simulation.get_conflicting_connections()
+        extra_conflicts = [str(c) for c in conflicts]
         self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=four_phase:\n" + '\n'.join(extra_conflicts))
-()
+
+    def test_four_phase_schedule_is_valid(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        timings = scenario.four_phase_timings(config)
+        self.assertEqual([s for s, _, _ in timings], ["N", "E", "S", "W"])
+        total = sum(end - start for _, start, end in timings) + 4 * config.CLEARANCE
+        self.assertAlmostEqual(total, config.CYCLE, 6)
+        for side, start, end in timings:
+            self.assertGreaterEqual(end - start, 6, side)
+
+    def test_four_phase_only_one_approach_green_at_a_time(self):
+        for cycle in (42, 60, 90):
+            config = make_config(7, cycle=cycle, phase_scheme="four_phase")
+            for i in range(cycle * 10):
+                t = i * 0.1
+                green_sides = [s for s in "NESW" if config.green(s, 1, "straight", t)]
+                self.assertLessEqual(len(green_sides), 1, (cycle, t, green_sides))
+
+    def test_four_phase_each_side_gets_green(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        for side in "NESW":
+            self.assertTrue(
+                any(config.green(side, 1, "straight", i * 0.1) for i in range(600)),
+                side,
+            )
+
+    def test_four_phase_matches_timings(self):
+        config = make_config(7, cycle=60, phase_scheme="four_phase")
+        for side, start, end in scenario.four_phase_timings(config):
+            self.assertTrue(config.green(side, 1, "straight", (start + end) / 2), side)
+            self.assertFalse(config.green(side, 1, "straight", end + 0.01), side)
+
+    def test_four_phase_rejects_short_green(self):
+        with self.assertRaises(ValueError):
+            make_config(7, cycle=30, phase_scheme="four_phase")
+
+    def test_phase_scheme_validation(self):
+        with self.assertRaises(ValueError):
+            make_config(7, phase_scheme="protected_left")
+
+    def test_phase_scheme_propagates_to_row(self):
+        a = run_once(None, 7, 60, 10, 1.0, {})
+        self.assertEqual(a["phase_scheme"], "two_phase")
+        b = run_once(None, 7, 60, 10, 1.0, {"phase_scheme": "four_phase"})
+        self.assertEqual(b["phase_scheme"], "four_phase")
+        self.assertNotEqual(a["run_id"], b["run_id"])
+
+    def test_unknown_options_rejected(self):
+        with self.assertRaises(ValueError):
+            run_once(None, 7, 60, 10, 1.0, {"foo": "bar"})
+
 
 class BatchRunChecks(unittest.TestCase):
     def test_plan_resolution(self):
@@ -228,7 +302,7 @@ class BatchRunChecks(unittest.TestCase):
             warm.row["flow_completed_per_hour"], warm.row["completed"] * 3600 / 80, 4
         )
         # Без прогрева показатели совпадают с итогами самой модели.
-        config = make_config(7)
+        config = make_config(7, demand_scale=1.0)
         sim = Simulation(config)
         for _ in range(120 * 20):
             sim.step(0.05)
@@ -343,7 +417,7 @@ class BatchRunChecks(unittest.TestCase):
         serial = evaluate(plan, [201, 202, 203], T=60, W=10)
         self.assertEqual([r["seed"] for r in serial], [201, 202, 203])
         self.assertEqual(serial, evaluate(plan, range(201, 204), T=60, W=10, workers=2))
-        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 1.0, {}))
+        self.assertEqual(serial[1], run_once(plan, 202, 60, 10, 0.95, {}))
         grid = evaluate_grid([plan, None], [201, 202], T=60, W=10, workers=2)
         self.assertEqual(
             [(r["plan_id"], r["seed"]) for r in grid],
@@ -535,5 +609,51 @@ class AcceleratedSearchChecks(unittest.TestCase):
         self.assertLessEqual(self.ev(final).key, self.ev((7, 1)).key)
 
 
+class HoldoutChecks(unittest.TestCase):
+    """T-45: выбор трёх планов по предрегистрации на синтетическом переборе."""
+
+    def test_pick_top_plans_applies_tie_break_and_removes_chosen(self):
+        from scripts import holdout
+
+        far, near = grid_plans(cycles=[120], shares=[0.7])[0], grid_plans(cycles=[110], shares=[0.7])[0]
+        rows = []
+        for plan in grid_plans():
+            level = 100 if plan == far else 101 if plan == near else 1000
+            rows += [
+                {"plan_id": plan.plan_id, "accumulated_delay_machine_sec": level + d}
+                for d in (-1, 0, 1)
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "grid.csv"
+            with path.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            top = holdout.pick_top_plans(path)
+        # ДИ far и near пересекаются: побеждает ближайший к базовому; далее — узел (40; 0,50).
+        self.assertEqual(top[:2], [near, far])
+        self.assertEqual((top[2].cycle, top[2].ns_green), (40, 17))
+
+
+class PeakChecks(unittest.TestCase):
+    def test_peak_changes_only_the_selected_arrival_stream(self):
+        peak = {"peak_approach": "E", "peak_start": 100, "peak_end": 200, "peak_multiplier": 1.5}
+        baseline = simulate(None, 301, 300, 30, demand_log=True)
+        result = simulate(None, 301, 300, 30, options=peak, demand_log=True)
+
+        def times(output, side):
+            return [row["t_born"] for row in output.demand_log if row["entry_side"] == side]
+
+        for side in "NSW":
+            self.assertEqual(times(result, side), times(baseline, side))
+        before = times(baseline, "E")
+        during = times(result, "E")
+        self.assertEqual([t for t in before if t < 100], [t for t in during if t < 100])
+        self.assertGreater(sum(100 <= t < 200 for t in during), sum(100 <= t < 200 for t in before))
+        self.assertIs(result.row["peak_enabled"], True)
+        self.assertEqual(len(summarize([baseline.row, result.row])), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
+

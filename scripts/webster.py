@@ -56,7 +56,7 @@ def main():
                 or config.INITIAL_CONNECTIONS != default_connections()):
             raise ValueError("Для замера нужен базовый двухфазный план и исходный граф")
         config.ARRIVALS = {
-            side: (lambda rng, interval=interval: interval(rng) / LOAD)
+            side: (lambda rng, t=None, interval=interval: interval(rng) / LOAD)
             for side, interval in config.ARRIVALS.items()
         }
         sample_intervals, sample_duration = measure(config)
@@ -68,7 +68,7 @@ def main():
     rates = {lane: intervals[lane] / duration[lane] for lane in LANES}
     demand = {
         (side, lane): (
-            config.rate_multiplier(side, 0) * config.TURN_SHARES[turn_for(side, target)]
+            config.demand_scale * config.TURN_SHARES[turn_for(side, target)]
             / config.MEAN_ARRIVAL_SECONDS[side]
         )
         for side, lane, target, _ in config.INITIAL_CONNECTIONS

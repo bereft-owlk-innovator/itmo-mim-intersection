@@ -35,7 +35,7 @@ from stats import confidence_interval, t_critical  # noqa: F401 (t_critical ре
 DT = 0.05
 STEPS_PER_SECOND = round(1 / DT)
 MIN_HORIZON, MAX_HORIZON = (
-    60,
+    30,
     3600,
 )  # границы горизонта для CLI; API принимает 1..MAX_HORIZON
 MIN_GREEN = 6
@@ -114,8 +114,13 @@ _METRIC_KEYS = (
     "peak_max_queue",
     "peak_recovery_time_sec",
     "adaptive_green_extensions",
+    "pet_conflicts",
 )
 _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
+
+PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
+
+#OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
 
 SUMMARY_GROUP_KEYS = (
     "plan_id",
@@ -125,6 +130,7 @@ SUMMARY_GROUP_KEYS = (
     "demand_scale",
     "T",
     "W",
+    *PEAK_KEYS,
 )
 # Агрегируются все числовые показатели; ненаписанные пока остаются пустыми.
 SUMMARY_METRICS = tuple(
@@ -154,6 +160,7 @@ TIMESERIES_COLUMNS = (
     *(f"queue_{s}" for s in SIDES),
 )
 DEMAND_LOG_COLUMNS = ("vehice_id", "t_born", "entry_side", "turn")
+
 
 def _num(x):
     """42.0 -> 42, чтобы в CSV и plan_id не появлялись лишние «.0»."""
@@ -240,17 +247,51 @@ def grid_plans(cycles=GRID_CYCLES, shares=GRID_SHARES, clearance=None):
     return plans
 
 
+def scale_interval(t_start, duration, side, demand_scale=scenario.demand_scale, demand_peak_config=None):
+    duration /= demand_scale
+    if t_start is None or demand_peak_config is None or side != demand_peak_config["peak_approach"]: return duration
+
+    peak_start = max(0, demand_peak_config["peak_start"] - t_start)
+    peak_end = max(0, demand_peak_config["peak_end"] - t_start)
+    peak_multiplier = demand_peak_config["peak_multiplier"]
+
+    if duration <= peak_start: return duration
+    duration -= peak_start
+    if duration <= (peak_end - peak_start) * peak_multiplier: return peak_start + duration / peak_multiplier
+    duration -= (peak_end - peak_start) * peak_multiplier
+
+    return peak_end + duration
+
 # ------------------------------------------------------------------- конфигурация
 
-
-def _config_for(seed, plan, demand_scale):
+def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
+    peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
+    if options:
+        supplied = [options.get(key) is not None for key in peak_keys]
+        if any(supplied):
+            if not all(supplied):
+                raise ValueError("Параметры peak_start, peak_approach, peak_end и peak_multiplier нужно задавать вместе")
+            if options["peak_approach"] not in list(scenario.SIDES):
+                raise ValueError("Недопустимое значение peak_approach")
+            start, end, multiplier = (options[key] for key in
+                                    ("peak_start", "peak_end", "peak_multiplier"))
+            if not all(isinstance(value, (int, float)) and math.isfinite(value)
+                    for value in (start, end, multiplier)):
+                raise ValueError("Время и множитель пикового спроса должны быть конечными числами")
+            if not 0 <= start < end:
+                raise ValueError("Требуется 0 <= peak_start < peak_end")
+            if not 0.5 <= multiplier <= 1.5:
+                raise ValueError("peak_multiplier должен быть от 0.5 до 1.5")
+            demand_peak_config = {k: options[k] for k in peak_keys}
+        else: demand_peak_config = None
+    else: demand_peak_config = None
     if not getattr(scenario, "COLLECT_STATS", False):
         raise ValueError("Для сравнения нужна COLLECT_STATS = True")
     if not getattr(scenario, "COUNT_CONFLICTS", False):
         raise ValueError("Для сравнения нужна COUNT_CONFLICTS = True")
-    if not (0.5 <= demand_scale <= 1.5):
-        raise ValueError("demand_scale должен быть от 0.5 до 1.5")
+    if not (0.1 <= demand_scale <= 1.5):
+        raise ValueError("demand_scale должен быть от 0.1 до 1.5")
     config = SimpleNamespace(
         **{
             name: value
@@ -267,9 +308,25 @@ def _config_for(seed, plan, demand_scale):
     config.DEMAND_LOG_LIMIT = (
         None  # по умолчанию журнал хранит только 900 последних записей
     )
+    # Интервалы прибытия делит на demand_scale Simulation.interval.
+    config.demand_scale = demand_scale
+    options = options or {}
+    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"}
+    if unknown:
+        raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
+    if any(options.get(key) is not None for key in PEAK_KEYS):
+        approach, start, end, factor = (options.get(key) for key in PEAK_KEYS)
+        if approach not in tuple(SIDES) or not all(
+            isinstance(value, (int, float)) and math.isfinite(value)
+            for value in (start, end, factor)
+        ) or not (0 <= start < end and factor > 0):
+            raise ValueError("Для пика задайте въезд, 0 <= начало < конец и положительный множитель")
+        config.scale_arrival_interval = lambda side, t, interval: (
+            _scale_peak_interval(t, interval, start, end, factor) if side == approach else interval
+        )
     # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
     config.ARRIVALS = {
-        side: (lambda rng, generate=generate: generate(rng) / demand_scale)
+        side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_scale, demand_peak_config))
         for side, generate in scenario.ARRIVALS.items()
     }
     # Исходная функция scenario.green читает параметры из файла. Для пакетных
@@ -277,14 +334,27 @@ def _config_for(seed, plan, demand_scale):
     config.green = lambda side, lane, turn, t: scenario.signal_for(
         config, side, lane, turn, t
     )
+    # З5: явно задаём схему фаз, если пользователь её выбрал.
+    if phase_scheme is not None:
+        allowed = getattr(scenario, "PHASE_SCHEMES", ("two_phase",))
+        if phase_scheme not in allowed:
+            raise ValueError(
+                f"phase_scheme должен быть одним из {allowed}, получено {phase_scheme!r}"
+            )
+        config.PHASE_SCHEME = phase_scheme
+    # З5: для четырехфазной схемы сразу проверяем расписание (длины фаз ≥ 6 с).
+    if getattr(config, "PHASE_SCHEME", "two_phase") == "four_phase":
+        scenario.four_phase_timings(config)
     return config
 
 
 def make_config(
-    seed, ns_green=None, cycle=None, demand_scale=1.0, ew_green=None, clearance=None
+    seed, ns_green=None, cycle=None, demand_scale=scenario.demand_scale, ew_green=None,
+    clearance=None, phase_scheme=None, options=None
 ):
     return _config_for(
-        seed, make_plan(cycle, ns_green, ew_green, clearance), demand_scale
+        seed, make_plan(cycle, ns_green, ew_green, clearance),
+        demand_scale, options, phase_scheme=phase_scheme,
     )
 
 
@@ -321,6 +391,7 @@ def _counters(sim):
         completed=sim.completed,
         conflicts=sim.conflicts,
         delay=sim.total_delay,
+        pet_conflicts=sim.pet.count if sim.pet is not None else None,
     )
 
 
@@ -374,19 +445,35 @@ def simulate(
     seed,
     T,
     W,
-    demand_scale=1.0,
+    demand_scale=scenario.demand_scale,
     options=None,
     *,
     timeseries=False,
     demand_log=False,
 ):
-    """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса."""
+    """Один прогон; помимо строки результата может вернуть ряд очереди и журнал спроса.
+    options: None или dict с 'phase_scheme' и/или PEAK_KEYS.
+    """
     plan = as_plan(plan)
+    options = options or {}
+
+    unknown = set(options) - {"phase_scheme"} - set(PEAK_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Неизвестные options: {sorted(unknown)}; "
+            f"допустимо 'phase_scheme' и {PEAK_KEYS}"
+        )
+
+    '''
     if options:
-        raise ValueError(f"Параметры options пока не поддерживаются: {sorted(options)}")
+        extra_keys = [k for k in options.keys() if k not in PEAK_KEYS]
+        if extra_keys:
+            raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
+    '''
+    
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
-    config = _config_for(seed, plan, demand_scale)
+    config = _config_for(seed, plan, demand_scale, options, phase_scheme=options.get("phase_scheme"))
     sim = Simulation(config, config.INITIAL_CONNECTIONS)
 
     start = _counters(sim)  # состояние на t = 0, если W == 0
@@ -416,12 +503,13 @@ def simulate(
     conflicts = end.conflicts - start.conflicts
     row = dict.fromkeys(_RUN_ONCE_RESULT_KEYS)
     row.update(
-        run_id=f"{plan.plan_id}-seed-{seed}",
+        run_id=f"{plan.plan_id}-{config.PHASE_SCHEME}-seed-{seed}",
         plan_id=plan.plan_id,
         seed=seed,
         T=T,
         W=W,
         demand_scale=demand_scale,
+        phase_scheme=config.PHASE_SCHEME,
         cycle=plan.cycle,
         clearance=plan.clearance,
         ns_green=plan.ns_green,
@@ -445,6 +533,10 @@ def simulate(
         if completed
         else None,
     )
+    if options:
+        row.update(options)
+        if all(options.get(key) is not None for key in PEAK_KEYS):
+            row["peak_enabled"] = True
     for side in SIDES:
         side_queue = [q[side] for q in observed]
         side_delays = [d for s, d in delays if s == side]
@@ -499,7 +591,7 @@ def run_batch(
     seeds,
     T,
     W,
-    demand_scale=1.0,
+    demand_scale=scenario.demand_scale,
     options=None,
     *,
     workers=1,
@@ -526,7 +618,8 @@ def run_batch(
     if not tasks:
         raise ValueError("Нужен хотя бы один план")
     _check_run_args(seeds[0], T, W)  # ошибки параметров — до запуска процессов
-    _config_for(seeds[0], plans[0], demand_scale)
+    _config_for(seeds[0], plans[0], demand_scale, options, 
+                phase_scheme=(options or {}).get("phase_scheme"))
     workers = (os.cpu_count() or 1) if workers is None else workers
     workers = max(1, min(workers, len(tasks)))
 
@@ -549,7 +642,7 @@ def run_batch(
     return outputs
 
 
-def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=1):
+def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=scenario.demand_scale, options=None, workers=1):
     """Строки run_once для плана — по одной на SEED, в порядке seeds. Для скриптов З4–З6."""
     return [
         o.row
@@ -558,7 +651,7 @@ def evaluate(plan, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, work
 
 
 def evaluate_grid(
-    plans, seeds, *, T=3600, W=300, demand_scale=1.0, options=None, workers=None
+    plans, seeds, *, T=3600, W=300, demand_scale=scenario.demand_scale, options=None, workers=None
 ):
     """Как evaluate для набора планов; плоский список строк, порядок «план, затем SEED»."""
     return [
@@ -588,7 +681,7 @@ def _format_seeds(seeds):
 
 
 def summarize(rows):
-    """Одна строка на группу (план, режим, спрос, T, W); ДИ — по Стьюденту, x̄ ± t·s/√n."""
+    """Одна строка на группу (план, схема, режим, спрос, T, W); ДИ — по Стьюденту, x̄ ± t·s/√n."""
     groups = defaultdict(list)
     for row in rows:
         groups[tuple(row[k] for k in SUMMARY_GROUP_KEYS)].append(row)
@@ -606,6 +699,7 @@ def summarize(rows):
         first = members[0]
         out["notes"] = (
             f"seeds={_format_seeds([r['seed'] for r in members])}; "
+            f"scheme={first.get('phase_scheme') or 'two_phase'}; "
             f"cycle={first['cycle']}; ns_green={first['ns_green']}; "
             f"ew_green={first['ew_green']}; clearance={first['clearance']}; "
             f"delay_sample=born in [W, T-{DELAY_TAIL_SEC}], unfinished at T"
@@ -732,14 +826,22 @@ def build_parser():
     p.add_argument(
         "--demand-scale",
         type=float,
-        default=1.0,
-        help="множитель интенсивности всех входящих потоков, 0.5..1.5 (1.0)",
+        default=scenario.demand_scale,
+        help="множитель интенсивности всех входящих потоков, 0.1..1.5 "
+        "(scenario.py: demand_scale)",
     )
     p.add_argument(
         "--grid",
         action="store_true",
         help="сетка З4: CYCLE 30..120 шаг 10 × доля NS 0.30..0.70 шаг 0.05 от "
         "CYCLE - 2*clearance (90 планов); несовместимо с --cycle/--ns-green/--ew-green",
+    )
+    p.add_argument(
+        "--phase-scheme",
+        choices=list(getattr(scenario, "PHASE_SCHEMES", ("two_phase",))),
+        default=None,
+        help="схема фаз (З5): two_phase (базовая) или four_phase; "
+        "по умолчанию — scenario.PHASE_SCHEME",
     )
     p.add_argument(
         "--workers",
@@ -786,6 +888,11 @@ def build_parser():
     p.add_argument(
         "--no-demand-log", action="store_true", help="не писать журнал входного спроса"
     )
+    p.add_argument("--peak-start", type=int, help="Время начала пиковового спроса")
+    p.add_argument("--peak-approach", choices=list(scenario.SIDES), help="Сторона с которой происходит пиковый спрос")
+    p.add_argument("--peak-end", type=int, help="Время начала пиковового спроса")
+    p.add_argument("--peak-factor", "--peak-multiplier", dest="peak_multiplier", type=float,
+                   help="Множитель интенсивности при пиковом спроса (0.5–1.5)")
     return p
 
 
@@ -797,7 +904,7 @@ def _progress(done, total):
 def _print_report(rows, summary):
     if len(rows) <= 30:
         print(
-            "plan_id | seed | generated | completed | avg queue | delay, s | conflicts | conflicts/100"
+            "plan_id | scheme | seed | generated | completed | avg queue | delay, s | conflicts | conflicts/100"
         )
         for r in rows:
             delay = (
@@ -810,11 +917,13 @@ def _print_report(rows, summary):
                 if r["conflicts_per_100_completed"] is None
                 else f"{r['conflicts_per_100_completed']:.2f}"
             )
+            scheme = r.get("phase_scheme") or "-"
             print(
-                f"{r['plan_id']} | {r['seed']:4d} | {r['generated']:9d} | {r['completed']:9d} | "
-                f"{r['mean_queue_after_warmup']:9.2f} | {delay:>8} | {r['conflicts']:9d} | {c100:>13}"
+                f"{r['plan_id']} | {scheme:10s} | {r['seed']:4d} | {r['generated']:9d} | "
+                f"{r['completed']:9d} | {r['mean_queue_after_warmup']:9.2f} | {delay:>8} | "
+                f"{r['conflicts']:9d} | {c100:>13}"
             )
-    print("plan_id | n | avg queue, mean ± 95% CI | delay, s, mean ± 95% CI")
+    print("plan_id | scheme | n | avg queue, mean ± 95% CI | delay, s, mean ± 95% CI")
     for s in summary:
 
         def cell(metric):
@@ -827,8 +936,9 @@ def _print_report(rows, summary):
                 f"{mean:.2f}" if low is None else f"{mean:.2f} ± {(high - low) / 2:.2f}"
             )
 
+        scheme = s.get("phase_scheme") or "-"
         print(
-            f"{s['plan_id']} | {s['n']} | {cell('mean_queue_after_warmup')} | "
+            f"{s['plan_id']} | {scheme:10s} | {s['n']} | {cell('mean_queue_after_warmup')} | "
             f"{cell('delay_completed_sec')}"
         )
 
@@ -843,14 +953,23 @@ def main(argv=None):
         )
     if a.cycle is not None and not (24 <= a.cycle <= 180):
         p.error("Требуется 24 <= cycle <= 180")
-    if not (0.5 <= a.demand_scale <= 1.5):
-        p.error("Требуется 0.5 <= demand-scale <= 1.5")
+    if not (0.1 <= a.demand_scale <= 1.5):
+        p.error("Требуется 0.1 <= demand-scale <= 1.5")
+    if a.peak_multiplier is not None and not (0.5 <= a.peak_multiplier <= 1.5):
+        p.error("Требуется 0.5 <= peak-multiplier <= 1.5")
     if a.workers is not None and a.workers < 1:
         p.error("Требуется workers >= 1")
     if a.tag is not None and not re.fullmatch(r"[\w.-]+", a.tag):
         p.error("tag может содержать только буквы, цифры, '_', '.', '-'")
     if a.grid and (a.cycle, a.ns_green, a.ew_green) != (None, None, None):
         p.error("--grid несовместим с --cycle, --ns-green и --ew-green")
+
+    options = {"phase_scheme": a.phase_scheme} if a.phase_scheme else {}
+    peak_opts = {key: getattr(a, key) for key in PEAK_KEYS if getattr(a, key) is not None}
+    options.update(peak_opts)
+    if not options:
+        options = None
+
     try:
         plans = (
             grid_plans(clearance=a.clearance)
@@ -858,6 +977,26 @@ def main(argv=None):
             else [make_plan(a.cycle, a.ns_green, a.ew_green, a.clearance)]
         )
         _check_seeds(seeds)
+
+        # З5: для сетки в четырёхфазном режиме отбрасываем планы со слишком
+        # короткой фазой (< 6 с); если не осталось ни одного — сообщаем об ошибке.
+        scheme = a.phase_scheme or getattr(scenario, "PHASE_SCHEME", "two_phase")
+        if a.grid and scheme == "four_phase":
+            kept = []
+            for plan in plans:
+                try:
+                    _config_for(seeds[0], plan, a.demand_scale,
+                                phase_scheme=a.phase_scheme)
+                except ValueError:
+                    continue
+                kept.append(plan)
+            if not kept:
+                raise ValueError(
+                    "Все планы сетки несовместимы с four_phase: "
+                    "увеличьте CYCLE или уменьшите CLEARANCE"
+                )
+            plans = kept
+
         started = time.perf_counter()
         outputs = run_batch(
             plans,
@@ -865,6 +1004,8 @@ def main(argv=None):
             a.seconds,
             a.warmup,
             a.demand_scale,
+            options,
+            # {k: getattr(a, k) for k in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
             demand_log=not a.no_demand_log,
@@ -924,3 +1065,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
