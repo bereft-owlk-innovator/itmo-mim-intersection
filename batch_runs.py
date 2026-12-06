@@ -264,7 +264,7 @@ def scale_interval(t_start, duration, side, demand_scale=scenario.demand_scale, 
 
 # ------------------------------------------------------------------- конфигурация
 
-def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None, controller="fixed"):
+def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     # Отдельный объект конфигурации для каждого прогона; функции берутся из scenario.py.
     peak_keys = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
     if options:
@@ -299,6 +299,12 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None, contr
             if not name.startswith("__")
         }
     )
+    if options is not None:
+        controller = options.get("controller", "fixed")
+        if controller not in ("fixed", "adaptive"):
+            raise ValueError(f"Неизвестный контроллер: {controller}")
+    else:
+            controller = "fixed"
     config.CONTROLLER = controller
     config.SEED = seed
     config.RECORD_FINISHED = True  # нужен для задержек по въездам и P95
@@ -471,9 +477,13 @@ def simulate(
         if extra_keys:
             raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
     '''
-    controller = options.get("controller", "fixed")
-    if controller not in ("fixed", "adaptive"):
-        raise ValueError(f"Неизвестный контроллер: {controller}")
+    if options is not None:
+        controller = options.get("controller", "fixed")
+        if controller not in ("fixed", "adaptive"):
+            raise ValueError(f"Неизвестный контроллер: {controller}")
+    else:
+        controller = "fixed"
+
         
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
@@ -975,9 +985,13 @@ def main(argv=None):
     if a.grid and (a.cycle, a.ns_green, a.ew_green) != (None, None, None):
         p.error("--grid несовместим с --cycle, --ns-green и --ew-green")
 
-    options = {"phase_scheme": a.phase_scheme} if a.phase_scheme else {}
+    options = {"controller": a.controller}
+    if a.phase_scheme:
+        options["phase_scheme"] = a.phase_scheme
+
     peak_opts = {key: getattr(a, key) for key in PEAK_KEYS if getattr(a, key) is not None}
     options.update(peak_opts)
+
     if not options:
         options = None
 
@@ -1015,7 +1029,7 @@ def main(argv=None):
             a.seconds,
             a.warmup,
             a.demand_scale,
-            options={"controller": a.controller},
+            options=options,
             # {k: getattr(a, k) for k in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,
