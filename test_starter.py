@@ -180,6 +180,7 @@ class StarterChecks(unittest.TestCase):
                 (4 + s2_to - s2_from) % 4 == 1 and (3 + s1_to - s1_from) % 4 <= 1))
 
         conflicts = simulation.get_conflicting_connections()
+        self.assertIn((("N", 0, "E", 0), ("S", 1, "N", 1)), conflicts, "Ожидался известный конфликт для phase_scheme=two_phase")
         extra_conflicts = [str(c) for c in conflicts if not is_expected(c)]
         self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=two_phase:\n" + '\n'.join(extra_conflicts))
         
