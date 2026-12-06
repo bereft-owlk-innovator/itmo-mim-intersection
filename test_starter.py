@@ -644,8 +644,8 @@ class PeakChecks(unittest.TestCase):
 
 
 class AdaptiveChecks(unittest.TestCase):
-    def make_sim(self):
-        cfg = make_config(7, options={"controller": "adaptive"})
+    def make_sim(self, phase_scheme="two_phase"):
+        cfg = make_config(7, phase_scheme=phase_scheme, options={"controller": "adaptive"})
         cfg.G_MIN, cfg.G_MAX, cfg.CLEARANCE = 6, 10, 3
         cfg.DETECTOR_LENGTH = 40
         sim = Simulation(cfg)
@@ -724,6 +724,34 @@ class AdaptiveChecks(unittest.TestCase):
                 sim.time = start + elapsed
                 sim.update_adaptive_phase()
                 self.assert_open(sim, expected)
+
+    def test_four_phase_adaptive_extends_green_and_cycles_all_sides(self):
+        sim = self.make_sim("four_phase")
+
+        def steps(n):
+            for _ in range(n):
+                sim.step(0.05)
+
+        self.assert_open(sim, "N")
+
+        # За один шаг до G_MIN ставим машину на стоп-линию севера.
+        steps(119)
+        sim.cars.append(Car(1, "N", "straight", 0, chosen=True, s=STOP))
+
+        steps(1)  # t=6.00: детектор продлевает зелёный, машина въезжает
+        self.assert_open(sim, "N")
+        steps(1)  # t=6.05: зона освободилась, начинается общий красный
+        self.assert_open(sim, "")
+
+        for side in "ESW":
+            with self.subTest(side=side):
+                steps(60)   # 3 с общего красного
+                self.assert_open(sim, side)
+                steps(120)  # 6 с зелёного на пустом въезде
+                self.assert_open(sim, "")
+
+        steps(60)
+        self.assert_open(sim, "N")  # цикл замкнулся
 
 if __name__ == "__main__":
     unittest.main()

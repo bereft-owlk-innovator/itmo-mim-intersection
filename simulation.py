@@ -12,6 +12,11 @@ TURNS = ("left", "straight", "right")
 STOP = 364.0
 CHANGE = 150.0
 EXIT_LENGTH = 364.0
+# Пологается, что порядок жестко зафиксирован...
+GREEN_PHASES = {
+    "two_phase": ("NS", "EW"),
+    "four_phase": ("N", "E", "S", "W")
+}
 
 
 class _StoredRandom:
@@ -153,7 +158,7 @@ class Simulation:
         self.lane_rng = random.Random(config.SEED * 1000 + 5)
         self.trajectory_rng = random.Random(config.SEED * 1000 + 6)
         self.time = 0.0
-        self.phase = "NS"
+        self.phase = GREEN_PHASES[getattr(config, "PHASE_SCHEME", "two_phase")][0]
         self.phase_started_at = self.time
         self.cars = []
         self.pending = {s: deque() for s in SIDES}
@@ -198,11 +203,8 @@ class Simulation:
             return True if signal is None else bool(signal(side, lane, turn, self.time))
 
         elif controller == "adaptive":
-            if self.phase == "NS":
-                return side in ("N", "S")
-            elif self.phase == "EW":
-                return side in ("E", "W")
-            return False
+            phases = GREEN_PHASES[self.config.PHASE_SCHEME]
+            return self.phase in phases and side in self.phase
         else:
             raise ValueError(f"Неизвестный контроллер светофора: {controller}")
 
@@ -229,14 +231,18 @@ class Simulation:
         return p, math.atan2(v[1] - 500, v[0] - 500)
 
     def update_adaptive_phase(self):
+        """
+        Обновляет фазу при адаптивном контроллере, учитывает фазность режима, порядки определяются кортежами GREEN_PHASES
+        """
         cfg = self.config
         elapsed = self.time - self.phase_started_at + 1e-9
 
-        if self.phase in ("NS", "EW"):
+        phases = GREEN_PHASES[cfg.PHASE_SCHEME]
+        if self.phase in phases:
             if elapsed < cfg.G_MIN:
                 return
 
-            open_sides = ("N", "S") if self.phase == "NS" else ("E", "W")
+            open_sides = tuple(self.phase)
             has_cars = any(
                 car.side in open_sides
                 and car.stage == "approach"
@@ -247,16 +253,18 @@ class Simulation:
             if has_cars and elapsed < cfg.G_MAX:
                 return
 
-            if self.phase == "NS":
-                self.phase = "red_before_EW" if cfg.CLEARANCE > 0 else "EW"
-            else:
-                self.phase = "red_before_NS" if cfg.CLEARANCE > 0 else "NS"
+            next_phase = phases[(phases.index(self.phase) + 1) % len(phases)]
+            self.phase = f"red_before_{next_phase}" if cfg.CLEARANCE > 0 else next_phase
 
-        elif self.phase in ("red_before_EW", "red_before_NS"):
+        elif self.phase.startswith("red_before_"):
+            next_phase = self.phase.removeprefix("red_before_")
+            if next_phase not in phases:
+                raise ValueError(f"Неизвестная следующая фаза: {next_phase}")
+
             if elapsed < cfg.CLEARANCE:
                 return
 
-            self.phase = "EW" if self.phase == "red_before_EW" else "NS"
+            self.phase = next_phase
 
         else:
             raise ValueError(f"Неизвестная фаза светофора: {self.phase}")
