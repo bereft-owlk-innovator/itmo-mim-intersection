@@ -26,7 +26,7 @@ from batch_runs import (
 )
 import stats
 from pet import PostEncroachment
-from simulation import Simulation, Car
+from simulation import Simulation, Car, STOP
 from unittest.mock import patch
 
 
@@ -60,7 +60,8 @@ class StarterChecks(unittest.TestCase):
 
         self.assertEqual(set(result), expected_keys)
         self.assertEqual(list(result), list(batch_runs._RUN_ONCE_RESULT_KEYS))
-        implemented = """run_id plan_id seed T W demand_scale phase_scheme
+        self.assertEqual(result["controller"], "fixed")
+        implemented = """controller run_id plan_id seed T W demand_scale phase_scheme
             cycle clearance ns_green ew_green generated 
             completed remaining mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
@@ -378,10 +379,18 @@ class BatchRunChecks(unittest.TestCase):
                 run_once(None, 7, demand_scale=1.0, options={}, **kwargs)
         with self.assertRaises(ValueError):
             run_once(None, 7, 60, 10, 2.0, {})
+        # Закомментировал старую проверку
+        # with self.assertRaises(ValueError):
+        #     run_once(
+        #         None, 7, 60, 10, 1.0, {"controller": "adaptive"}
+        #     )  # молча не игнорируем
+        # Известная опция, но неизвестное значение.
         with self.assertRaises(ValueError):
-            run_once(
-                None, 7, 60, 10, 1.0, {"controller": "adaptive"}
-            )  # молча не игнорируем
+            run_once(None, 7, 60, 10, 1.0, {"controller": "typo"})
+
+        # Неизвестное имя самой опции.
+        with self.assertRaises(ValueError):
+            run_once(None, 7, 60, 10, 1.0, {"typo": "adaptive"})
 
     def test_demand_log_is_not_truncated_on_long_runs(self):
         log = simulate(None, 7, 500, 0, 1.5, demand_log=True).demand_log
@@ -459,6 +468,8 @@ class BatchRunChecks(unittest.TestCase):
             tmp = Path(tmp)
             batch_runs.main(
                 [
+                    "--controller",
+                    "adaptive",
                     "--seconds",
                     "60",
                     "--warmup",
@@ -487,6 +498,8 @@ class BatchRunChecks(unittest.TestCase):
                     return list(csv.DictReader(f))
 
             runs = read("runs.csv")
+            self.assertEqual({r["controller"] for r in runs}, {"adaptive"})
+            self.assertEqual(read("summary.csv")[0]["controller"], "adaptive")
             self.assertEqual(
                 [r["seed"] for r in runs], ["5", "6", "7"]
             )  # последняя строка не теряется
@@ -630,6 +643,87 @@ class PeakChecks(unittest.TestCase):
         self.assertEqual(len(summarize([baseline.row, result.row])), 2)
 
 
+class AdaptiveChecks(unittest.TestCase):
+    def make_sim(self):
+        cfg = make_config(7, options={"controller": "adaptive"})
+        cfg.G_MIN, cfg.G_MAX, cfg.CLEARANCE = 6, 10, 3
+        cfg.DETECTOR_LENGTH = 40
+        sim = Simulation(cfg)
+
+        # Машины для каждого случая расставляем сами.
+        sim.next_arrival = dict.fromkeys("NESW", float("inf"))
+        return sim
+
+    def assert_open(self, sim, expected):
+        actual = {s for s in "NESW" if sim.green(s, 1, "straight")}
+        self.assertEqual(actual, set(expected))
+
+    def test_empty_direction_switches_after_minimum_and_clearance(self):
+        sim = self.make_sim()
+
+        # Шаг модели 0.05 с. До t=6 у NS сохраняется зелёный.
+        for _ in range(119):
+            sim.step()
+            self.assert_open(sim, "NS")
+
+        # С t=6 по t=8.95 включительно всем красный.
+        for _ in range(60):
+            sim.step()
+            self.assert_open(sim, "")
+
+        sim.step()  # t=9
+        self.assert_open(sim, "EW")
+
+    def test_detector_zone_at_minimum_green(self):
+        # Сторона, стадия, расстояние до стоп-линии, открытые стороны.
+        cases = [
+            ("N", "approach", 0, "NS"),      # ровно на стоп-линии
+            ("S", "approach", 40, "NS"),     # дальняя граница детектора
+            ("N", "approach", 40.01, ""),    # за пределами детектора
+            ("E", "approach", 0, ""),        # закрытое направление
+            ("N", "crossing", 0, ""),        # уже на перекрёстке
+            ("S", "exit", 0, ""),            # уже на выезде
+        ]
+        for side, stage, distance, expected in cases:
+            with self.subTest(side=side, stage=stage, distance=distance):
+                sim = self.make_sim()
+                sim.cars = [
+                    Car(1, side, "straight", 0, stage=stage, s=STOP - distance)
+                ]
+                sim.time = sim.config.G_MIN
+                sim.update_adaptive_phase()
+                self.assert_open(sim, expected)
+
+    def test_green_ends_after_last_car_enters_intersection(self):
+        sim = self.make_sim()
+        for _ in range(119):
+            sim.step()
+
+        car = Car(1, "N", "straight", 0, chosen=True, s=STOP)
+        sim.cars.append(car)
+
+        sim.step()  # t=6: детектор видит машину, зелёный продлевается
+        self.assert_open(sim, "NS")
+        self.assertEqual(car.stage, "crossing")
+
+        sim.step()  # машина покинула зону, следующей за ней нет
+        self.assert_open(sim, "")
+
+    def test_ew_green_ends_at_maximum_even_with_demand(self):
+        sim = self.make_sim()
+        for _ in range(180):
+            sim.step()
+        self.assert_open(sim, "EW")
+        start = sim.time
+
+        # Машина остаётся у линии. Проверяем решение контроллера
+        # при разной длительности одной и той же фазы EW.
+        sim.cars = [Car(1, "W", "straight", 0, s=STOP)]
+        for elapsed, expected in [(6, "EW"), (9.95, "EW"), (10, "")]:
+            with self.subTest(elapsed=elapsed):
+                sim.time = start + elapsed
+                sim.update_adaptive_phase()
+                self.assert_open(sim, expected)
+
 if __name__ == "__main__":
     unittest.main()
-

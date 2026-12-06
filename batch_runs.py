@@ -299,6 +299,13 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
             if not name.startswith("__")
         }
     )
+    if options is not None:
+        controller = options.get("controller", "fixed")
+        if controller not in ("fixed", "adaptive"):
+            raise ValueError(f"Неизвестный контроллер: {controller}")
+    else:
+            controller = "fixed"
+    config.CONTROLLER = controller
     config.SEED = seed
     config.RECORD_FINISHED = True  # нужен для задержек по въездам и P95
     config.CYCLE = plan.cycle
@@ -311,7 +318,7 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     # Интервалы прибытия делит на demand_scale Simulation.interval.
     config.demand_scale = demand_scale
     options = options or {}
-    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"}
+    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"} - {"controller"}
     if unknown:
         raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
     if any(options.get(key) is not None for key in PEAK_KEYS):
@@ -457,11 +464,11 @@ def simulate(
     plan = as_plan(plan)
     options = options or {}
 
-    unknown = set(options) - {"phase_scheme"} - set(PEAK_KEYS)
+    unknown = set(options) - {"phase_scheme"} - set(PEAK_KEYS) - {"controller"}
     if unknown:
         raise ValueError(
             f"Неизвестные options: {sorted(unknown)}; "
-            f"допустимо 'phase_scheme' и {PEAK_KEYS}"
+            f"допустимо 'phase_scheme', {PEAK_KEYS} и controller"
         )
 
     '''
@@ -470,7 +477,14 @@ def simulate(
         if extra_keys:
             raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
     '''
-    
+    if options is not None:
+        controller = options.get("controller", "fixed")
+        if controller not in ("fixed", "adaptive"):
+            raise ValueError(f"Неизвестный контроллер: {controller}")
+    else:
+        controller = "fixed"
+
+        
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
     config = _config_for(seed, plan, demand_scale, options, phase_scheme=options.get("phase_scheme"))
@@ -503,12 +517,13 @@ def simulate(
     conflicts = end.conflicts - start.conflicts
     row = dict.fromkeys(_RUN_ONCE_RESULT_KEYS)
     row.update(
-        run_id=f"{plan.plan_id}-{config.PHASE_SCHEME}-seed-{seed}",
+        run_id=f"{plan.plan_id}-{config.PHASE_SCHEME}-{config.CONTROLLER}-seed-{seed}",
         plan_id=plan.plan_id,
         seed=seed,
         T=T,
         W=W,
         demand_scale=demand_scale,
+        controller=controller,
         phase_scheme=config.PHASE_SCHEME,
         cycle=plan.cycle,
         clearance=plan.clearance,
@@ -779,6 +794,12 @@ def build_parser():
         ),
     )
     p.add_argument(
+        "--controller",
+        choices=("fixed", "adaptive"),
+        default="fixed",
+        help=f"тип управления светофором",
+    )
+    p.add_argument(
         "--seconds",
         type=int,
         default=240,
@@ -964,9 +985,13 @@ def main(argv=None):
     if a.grid and (a.cycle, a.ns_green, a.ew_green) != (None, None, None):
         p.error("--grid несовместим с --cycle, --ns-green и --ew-green")
 
-    options = {"phase_scheme": a.phase_scheme} if a.phase_scheme else {}
+    options = {"controller": a.controller}
+    if a.phase_scheme:
+        options["phase_scheme"] = a.phase_scheme
+
     peak_opts = {key: getattr(a, key) for key in PEAK_KEYS if getattr(a, key) is not None}
     options.update(peak_opts)
+
     if not options:
         options = None
 
@@ -1004,7 +1029,7 @@ def main(argv=None):
             a.seconds,
             a.warmup,
             a.demand_scale,
-            options,
+            options=options,
             # {k: getattr(a, k) for k in PEAK_KEYS},
             workers=a.workers,
             timeseries=a.timeseries is not None,

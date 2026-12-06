@@ -15,7 +15,8 @@ MIN_GAP = 27.0
 SIDES = "NESW"
 INITIAL_CONNECTIONS = [
     [side, lane, SIDES[(SIDES.index(side) + lane + 1) % 4], lane]
-    for side in SIDES for lane in range(3)
+    for side in SIDES
+    for lane in range(3)
 ]
 
 # Средние интервалы поступления (с). Не меняйте до сравнения светофоров.
@@ -46,14 +47,18 @@ def choose_lane(side, turn, candidates, queues, rng):
 # Базовый план. В сериях экспериментов параметры можно переопределять через CLI.
 CYCLE = 42
 CLEARANCE = 3
+G_MIN = 6
+G_MAX = 30
+DETECTOR_LENGTH = 40
+CONTROLLER = "fixed"
 NS_GREEN = 18
 EW_GREEN = CYCLE - 2 * CLEARANCE - NS_GREEN
 
 # Не разрешаем накладываться основным фазам и убираем нулевые фазы.
 assert NS_GREEN > 0 and EW_GREEN > 0 and CLEARANCE >= 0
-SIGNAL_MODE = "cycle"              # "cycle" или "off"
-LANE_SIGNALS = {}                   # например {("N", 0): lambda t: 4 <= t % 42 < 12}
-EXTRA_SECTIONS = {}                 # например {("E", "right"): lambda t: True}
+SIGNAL_MODE = "cycle"  # "cycle" или "off"
+LANE_SIGNALS = {}  # например {("N", 0): lambda t: 4 <= t % 42 < 12}
+EXTRA_SECTIONS = {}  # например {("E", "right"): lambda t: True}
 
 # З5: схема фаз.
 #   two_phase  — исходный цикл NS → всем красный → EW → всем красный;
