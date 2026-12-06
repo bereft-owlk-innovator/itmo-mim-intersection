@@ -165,6 +165,31 @@ class StarterChecks(unittest.TestCase):
                 simulation.next_arrival[side],
             )
 
+    def test_conflicts(self):
+        config = make_config(7, phase_scheme="two_phase")
+        simulation = Simulation(config)
+
+        def is_expected(c):
+            (s1_from, _, s1_to, _), (s2_from, _, s2_to, _) = c
+            s1_from = scenario.SIDES.index(s1_from)
+            s1_to = scenario.SIDES.index(s1_to)
+            s2_from = scenario.SIDES.index(s2_from)
+            s2_to = scenario.SIDES.index(s2_to)
+            return ((4 + s1_from - s2_from) % 4 == 2 and
+                ((4 + s1_to - s1_from) % 4 == 1 and (3 + s2_to - s2_from) % 4 <= 1 or
+                (4 + s2_to - s2_from) % 4 == 1 and (3 + s1_to - s1_from) % 4 <= 1))
+
+        conflicts = simulation.get_conflicting_connections()
+        self.assertIn((("N", 0, "E", 0), ("S", 1, "N", 1)), conflicts, "Ожидался известный конфликт для phase_scheme=two_phase")
+        extra_conflicts = [str(c) for c in conflicts if not is_expected(c)]
+        self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=two_phase:\n" + '\n'.join(extra_conflicts))
+        
+        config = make_config(7, phase_scheme="four_phase")
+        simulation = Simulation(config)
+        conflicts = simulation.get_conflicting_connections()
+        extra_conflicts = [str(c) for c in conflicts]
+        self.assertFalse(any(extra_conflicts), "Найдены незадукоментирование конфликты для phase_scheme=four_phase:\n" + '\n'.join(extra_conflicts))
+
     def test_four_phase_schedule_is_valid(self):
         config = make_config(7, cycle=60, phase_scheme="four_phase")
         timings = scenario.four_phase_timings(config)
