@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import math
 import random
 
+from pet import PostEncroachment
+
 SIDES = "NESW"
 TURNS = ("left", "straight", "right")
 STOP = 364.0
@@ -158,6 +160,8 @@ class Simulation:
         self.next_arrival = {s: self.interval(s, self.time) for s in SIDES}
         self.generated = self.completed = self.conflicts = 0
         self.total_delay = self.total_travel = 0.0
+        # Завершившие поездку: (въезд, момент появления, задержка); только при config.RECORD_FINISHED.
+        self.finished = []
         self.contact_pairs = set()
         self.colliding = set()
         self.history = deque(maxlen=900)
@@ -175,20 +179,15 @@ class Simulation:
     def interval(self, side, t=None):
         if t is None:
             t = self.time
-        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side]))
+        value = float(self.config.ARRIVALS[side](self.arrival_rngs[side], t))
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"Интервал {side} должен быть конечным и > 0")
-        rate_multiplier = getattr(self.config, "rate_multiplier", None)
-        multiplier = 1.0 if rate_multiplier is None else float(rate_multiplier(side, t))
-        if not math.isfinite(multiplier) or multiplier <= 0:
-            raise ValueError(
-                f"Множитель интенсивности {side} должен быть конечным и > 0"
-            )
-        return max(0.05, value / multiplier)
+        return max(0.05, value)
 
     def set_connections(self, connections):
         self.connections = validate_connections(connections)
         self.routes = {tuple(c): Route(c) for c in self.connections}
+        self.pet = PostEncroachment(self.routes.values()) if getattr(self.config, "PHYSICS", None) == "pet" else None
 
     def green(self, side, lane, turn):
         """Без функции светофора движение ничем не регулируется."""
@@ -392,18 +391,13 @@ class Simulation:
                 for other in self.cars:
                     if other is car:
                         continue
-                    if (
-                        other.stage == "crossing"
-                        and other.route.key == car.route.key
-                        and other.s > car.s
-                    ):
-                        limit = min(limit, other.s - cfg.MIN_GAP)
-                    if (
-                        other.stage == "exit"
-                        and other.route.key[2:] == car.route.key[2:]
-                    ):
-                        limit = min(limit, car.route.length + other.s - cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
+                    if other.stage == "crossing" and other.route.key == car.route.key and other.s > car.s:
+                        limit = min(limit, other.s-cfg.MIN_GAP)
+                    if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
+                        limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
+                car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
+                if self.pet is not None:
+                    self.pet.advance(car.route.key, old_s, car.s, self.time, dt)
                 if car.s >= car.route.length:
                     old_s -= car.route.length
                     car.stage, car.s = "exit", 0.0
@@ -426,7 +420,9 @@ class Simulation:
                 self.completed += 1
                 if getattr(cfg, "COLLECT_STATS", False):
                     self.total_delay += car.delay
-                    self.total_travel += self.time - car.born
+                    self.total_travel += self.time-car.born
+                    if getattr(cfg, "RECORD_FINISHED", False):
+                        self.finished.append((car.side, car.born, car.delay))
                 self.cars.remove(car)
         # Учебный критерий конфликта: расстояние между центрами < 15.
         crossing = (
@@ -442,6 +438,8 @@ class Simulation:
         self.conflicts += len(pairs - self.contact_pairs)
         self.contact_pairs = pairs
         self.colliding = {i for pair in pairs for i in pair}
+        if self.pet is not None:
+            self.pet.finish_step()
         if getattr(cfg, "COLLECT_STATS", False) and self.time >= self.next_sample:
             self.history.append({"t": round(self.time, 1), **self.metrics()})
             self.next_sample = self.time + 1
