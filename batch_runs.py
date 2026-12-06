@@ -312,7 +312,7 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None, contr
     # Интервалы прибытия делит на demand_scale Simulation.interval.
     config.demand_scale = demand_scale
     options = options or {}
-    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"}
+    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"} - {"controller"}
     if unknown:
         raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
     if any(options.get(key) is not None for key in PEAK_KEYS):

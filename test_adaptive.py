@@ -150,7 +150,7 @@ class AdaptiveChecks(unittest.TestCase):
             gui = app.App().sim
 
         batch_cfg = batch_runs._config_for(
-            cfg.SEED, batch_runs.make_plan(), 1, "adaptive"
+            cfg.SEED, batch_runs.make_plan(), 1, options={"controller": "adaptive"}
         )
         batch = Simulation(batch_cfg)
 
