@@ -258,7 +258,7 @@ class Simulation:
 
         result = []
         for s1, s2 in conflicts_sides:
-            result += [(r1.key, r2.key) for r1 in routes_by_side[s1] for r2 in routes_by_side[s2] if not r1 is r2 and r1.distance(r2) < 15]
+            result += [(r1.key, r2.key) for r1 in routes_by_side[s1] for r2 in routes_by_side[s2] if (s1 != s2 or r1.key < r2.key) and r1.distance(r2) < 15]
 
         return result
 
