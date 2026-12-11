@@ -25,6 +25,8 @@ METRICS = (
 
 
 def run(task):
+    """Выполняет один прогон симуляции
+    """
     plan, seed, scheme, log = task
     result = simulate(plan, seed, T, W, SCALE, {"phase_scheme": scheme}, demand_log=log)
     row = result.row
@@ -38,6 +40,8 @@ def run(task):
 
 
 def timings(plan):
+    """Проверяет возможность существования 4-х фазного плана с заданными параметрами
+    """
     return four_phase_timings(SimpleNamespace(
         CYCLE=plan.cycle, CLEARANCE=plan.clearance,
         NS_GREEN=plan.ns_green, EW_GREEN=plan.ew_green,
@@ -45,6 +49,9 @@ def timings(plan):
 
 
 def eligible_grid():
+    """Подбор сетки для 4-х фазного плана.
+    Не все точки исходной сетки двухфазного плана удовлетворяют ограничениям.
+    """
     plans = {}
     for i, cycle in enumerate(GRID_CYCLES):
         for j, share in enumerate(GRID_SHARES):
@@ -93,6 +100,8 @@ def load_search_cache(path, plans):
 
 
 def fit(pool, out, resume=False):
+    """Оптимизация
+    """
     plans = eligible_grid()
     nodes = {}
     path = out / "search_runs.csv"
@@ -189,48 +198,6 @@ LABELS = {
 }
 
 
-def write_report(out, plan, summary, provisional=False):
-    by_key = {(r["metric"], r["group"]): r for r in summary}
-    def cell(metric, group):
-        r = by_key[metric, group]
-        return f'{r["mean"]:.2f} ± {(r["ci95_high"] - r["ci95_low"]) / 2:.2f}'
-    def direction(metric):
-        r = by_key[metric, "four_minus_two"]
-        if r["ci95_low"] > 0:
-            return "выше"
-        if r["ci95_high"] < 0:
-            return "ниже"
-        return "не имеет статистически подтверждённого отличия"
-    lines = ["# T-53 — сравнение фазовых схем", "",
-             ("**Промежуточное сравнение явно заданного плана; поиск не завершён.**" if provisional else
-              "План выбран координатным спуском на SEED 301–310 по T-41 с отклонением 1 и правилом ничьих T-44."),
-             "", f"BEST_PLAN: цикл {BEST_PLAN.cycle} с, NS/EW {BEST_PLAN.ns_green}/{BEST_PLAN.ew_green} с, красный {BEST_PLAN.clearance} с.",
-             f"Четыре фазы: цикл {plan.cycle} с; " + ", ".join(f"{s}: {end-start:.4g} с" for s,start,end in timings(plan)) + f"; красный после каждой фазы {plan.clearance} с.",
-             f"T={T}, W={W}, спрос={SCALE}, фиксированный контроллер; парные SEED {min(CHECK_SEEDS)}–{max(CHECK_SEEDS)}, n={len(CHECK_SEEDS)}. Полные журналы спроса совпадают (SHA-256).",
-             "", "Среднее ± полуширина двустороннего 95% ДИ Стьюдента; разность = четыре минус две фазы.", "",
-             "| Показатель | BEST_PLAN | Четыре фазы | Парная разность |", "|---|---:|---:|---:|"]
-    for metric in METRICS:
-        lines.append("| " + " | ".join([LABELS[metric], *(cell(metric, group) for group in (TWO, FOUR, "four_minus_two"))]) + " |")
-    lines += ["", "## Вывод", "", f"У четырёхфазного плана накопленная задержка {direction('accumulated_delay_machine_sec')}, а средняя суммарная очередь {direction('mean_queue_after_warmup')} относительно BEST_PLAN. Число конфликтов {direction('conflicts')} по парным 95% ДИ; вывод относится к исследованным планам и спросу.", ""]
-    (out / "comparison.md").write_text("\n".join(lines), encoding="utf-8")
-    # Компактная таблица для раздела З5 основного отчёта.
-    def tex_cell(metric, group):
-        r = by_key[metric, group]
-        half = (r["ci95_high"] - r["ci95_low"]) / 2
-        digits = 0 if metric == "accumulated_delay_machine_sec" else 2
-        return f"${r['mean']:.{digits}f}\\pm{half:.{digits}f}$".replace(".", "{,}")
-    tex = [r"\textbf{Сравнение планов (T-53).}", lines[2].replace("**", ""),
-           lines[4].replace("BEST_PLAN", r"\texttt{BEST\_PLAN}"), lines[5], lines[6],
-           r"Средние и полуширины 95\% ДИ Стьюдента; $\Delta$ = четыре минус две фазы.",
-           r"{\small", r"\begin{tabularx}{\linewidth}{@{}Xrrr@{}}",
-           r"Показатель & Две фазы & Четыре фазы & $\Delta$ \\"]
-    for metric in ("accumulated_delay_machine_sec", "delay_completed_sec", "mean_queue_after_warmup",
-                   "max_queue_after_warmup", *(f"mean_queue_{s}" for s in "NESW"), "conflicts"):
-        tex.append(" & ".join([LABELS[metric], *(tex_cell(metric, group)
-                   for group in (TWO, FOUR, "four_minus_two"))]) + r" \\")
-    tex += [r"\end{tabularx}}", lines[-2].replace("BEST_PLAN", r"\texttt{BEST\_PLAN}").replace("95%", r"95\%")]
-    (out / "comparison.tex").write_text("\n".join(tex) + "\n", encoding="utf-8")
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("results/t53"))
@@ -260,7 +227,6 @@ def main():
         else:
             selected = fit(pool, args.out, resume=args.resume)
         summary = compare(pool, args.out, selected)
-    write_report(args.out, selected, summary, provisional=bool(args.compare_plan))
 
 
 if __name__ == "__main__":
