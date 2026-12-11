@@ -6,6 +6,7 @@ import math
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from functools import lru_cache
 
 from batch_runs import GRID_CYCLES, GRID_SHARES, grid_plans, make_plan, simulate, write_csv
 from scenario import four_phase_timings
@@ -36,6 +37,7 @@ def run(task):
         )
     if log:
         row["demand_sha256"] = hashlib.sha256(repr(result.demand_log).encode()).hexdigest()
+    row["model_fingerprint"] = model_fingerprint()
     return row
 
 
@@ -72,10 +74,13 @@ def atomic_csv(path, rows):
 
 def load_search_cache(path, plans):
     """Explicit resume: only rows matching this experiment and unique plan/SEED keys."""
+    fingerprint = model_fingerprint()
     by_id = {p.plan_id: idx for idx, p in plans.items()}
     cached = {}
     with path.open(newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
+            if row.get("model_fingerprint") != fingerprint:
+                raise ValueError("Кэш получен другой версией модели")
             idx = by_id.get(row["plan_id"])
             seed = int(row["seed"])
             if (idx is None or seed not in SEARCH_SEEDS or
@@ -97,6 +102,18 @@ def load_search_cache(path, plans):
                 raise ValueError(f"Повтор плана/SEED: {key}")
             cached[key] = row
     return cached
+
+
+@lru_cache(maxsize=1)
+def model_fingerprint():
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+
+    for name in ("simulation.py", "scenario.py", "batch_runs.py"):
+        digest.update(name.encode())
+        digest.update((root / name).read_bytes())
+
+    return digest.hexdigest()
 
 
 def fit(pool, out, resume=False):
