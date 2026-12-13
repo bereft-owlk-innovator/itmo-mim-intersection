@@ -28,7 +28,8 @@
 Выбранный план & \\ \hline
 Формула Уэбстера & \\ \hline
 Задание 5 & \\ \hline
-Задание 6 & \\ \hline
+Задание 6 & \IfFileExists{results/t64/table6.tex}{\input{results/t64/table6.tex}}{%
+  \IfFileExists{../results/t64/table6.tex}{\input{../results/t64/table6.tex}}{}} \\ \hline
 Бонусы & \\ \hline
 \end{tabularx}
 
@@ -101,8 +102,10 @@ W & $2{,}37\pm0{,}12$ & $16{,}30\pm1{,}01$ & $7{,}91\pm0{,}22$ & $7779{,}07\pm39
 и 2,18 после него. Максимум в окне пика составил 22 машины.
 \IfFileExists{results/t62.png}{\includegraphics[width=\linewidth]{results/t62.png}}{%
   \IfFileExists{../results/t62.png}{\includegraphics[width=\linewidth]{../results/t62.png}}{}}
-\slot{Очереди для адаптивной политики с отмеченным окном пика}
-\slot{Задержка, максимальная очередь и время восстановления для обеих политик}
+\IfFileExists{results/t64/queues.png}{\includegraphics[width=\linewidth]{results/t64/queues.png}}{%
+  \IfFileExists{../results/t64/queues.png}{\includegraphics[width=\linewidth]{../results/t64/queues.png}}{}}
+\IfFileExists{results/t64/comparison.tex}{\input{results/t64/comparison.tex}}{%
+  \IfFileExists{../results/t64/comparison.tex}{\input{../results/t64/comparison.tex}}{}}
 Данные контроллера, правило продления, минимум и максимум зелёного.
 
 \partofreport{Бонусные задания}{Мира Кру (B-1), Артур Лосин (B-2), Сергей Новиков (B-3)}{1 стр.}
