@@ -45,7 +45,7 @@ def read_policy(directory, policy):
         for row in csv.DictReader(stream):
             seed = int(row["seed"])
             if seed in runs or not 301 <= seed <= 399:
-                raise ValueError(f"{policy}: нужен один прогон на каждый SEED из 301–399")
+                raise ValueError(f"{policy}: нужен один прогон для каждого указанного SEED из 301–399")
             # В T-62 пустое поле controller означает штатный фиксированный план.
             if (row["controller"] or "fixed") != policy or row["physics"]:
                 raise ValueError(f"{policy}, SEED {seed}: неверный режим управления или физики")
