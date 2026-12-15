@@ -3,8 +3,5 @@ name = "itmo-mim-intersection"
 version = "0.1.0"
 description = "Лабораторная работа: модель перекрёстка"
 requires-python = ">=3.10"
-dependencies = [
-    "matplotlib>=3.10.9",
-    "numpy>=2.2.6",
-]
+dependencies = []
 
