@@ -6,6 +6,18 @@
 
 Проверка с `SEED=7`, планами `--ns-green 14` и `--ns-green 22`, до `T=13` с шагом `0,05 с`: журналы спроса совпали; в каждом прогоне было 21 прибытие.
 
+Проверка T-13 с `SEED=7`, планами `--ns-green 14` и `--ns-green 22`, до `T=1800` с: журналы записаны в CSV и сравниваются побайтно. Контрольный прогон с `SEED=8` должен дать другой журнал.
+
+```text
+$ uv run python -m unittest tests.test_journal_identity -v
+test_same_seed_is_identical_across_signal_plans (tests.test_journal_identity.JournalIdentityChecks) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 237.458s
+
+OK
+```
+
 Первые пять строк журнала для `SEED=7`:
 
 | vehice_id | t_born, s | entry_side | turn |
