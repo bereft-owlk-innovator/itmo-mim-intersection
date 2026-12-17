@@ -36,6 +36,15 @@ def _intersection_distances(first, second):
     return found
 
 
+def crossing_distances(first, second):
+    """Пары (s на first, s на second) для внутренних точек пересечения двух траекторий."""
+    return [
+        (a, b)
+        for a, b in _intersection_distances(list(_segments(first)), list(_segments(second)))
+        if EPSILON < a < first.length - EPSILON and EPSILON < b < second.length - EPSILON
+    ]
+
+
 class PostEncroachment:
     def __init__(self, routes):
         self.points = defaultdict(list)

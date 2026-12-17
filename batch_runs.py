@@ -120,6 +120,9 @@ _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 
 PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
 
+# Бонусные варианты физики (`--physics`); без флага действует исходная физика.
+PHYSICS_VARIANTS = ("pet", "permissive_left")
+
 #OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
 
 SUMMARY_GROUP_KEYS = (
@@ -306,6 +309,12 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     else:
             controller = "fixed"
     config.CONTROLLER = controller
+    physics = (options or {}).get("physics")
+    if physics is not None and physics not in PHYSICS_VARIANTS:
+        raise ValueError(
+            f"Неизвестная физика {physics!r}; допустимо: {', '.join(PHYSICS_VARIANTS)}"
+        )
+    config.PHYSICS = physics
     config.SEED = seed
     config.RECORD_FINISHED = True  # нужен для задержек по въездам и P95
     config.CYCLE = plan.cycle
@@ -318,7 +327,7 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     # Интервалы прибытия делит на demand_scale Simulation.interval.
     config.demand_scale = demand_scale
     options = options or {}
-    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme"} - {"controller"}
+    unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme", "controller", "physics"}
     if unknown:
         raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
     if any(options.get(key) is not None for key in PEAK_KEYS):
@@ -464,11 +473,11 @@ def simulate(
     plan = as_plan(plan)
     options = options or {}
 
-    unknown = set(options) - {"phase_scheme"} - set(PEAK_KEYS) - {"controller"}
+    unknown = set(options) - {"phase_scheme", "controller", "physics"} - set(PEAK_KEYS)
     if unknown:
         raise ValueError(
             f"Неизвестные options: {sorted(unknown)}; "
-            f"допустимо 'phase_scheme', {PEAK_KEYS} и controller"
+            f"допустимо 'phase_scheme', {PEAK_KEYS}, controller и physics"
         )
 
     '''
@@ -914,6 +923,11 @@ def build_parser():
     p.add_argument("--peak-end", type=int, help="Время начала пиковового спроса")
     p.add_argument("--peak-factor", "--peak-multiplier", dest="peak_multiplier", type=float,
                    help="Множитель интенсивности при пиковом спроса (0.5–1.5)")
+    p.add_argument(
+        "--physics", choices=PHYSICS_VARIANTS, default=None,
+        help="бонусная физика: pet — счётчик PET (B-3); permissive_left — левый поворот "
+             "уступает встречному прямому потоку (B-1). По умолчанию исходная физика",
+    )
     return p
 
 
@@ -991,6 +1005,8 @@ def main(argv=None):
 
     peak_opts = {key: getattr(a, key) for key in PEAK_KEYS if getattr(a, key) is not None}
     options.update(peak_opts)
+    if a.physics is not None:
+        options["physics"] = a.physics
 
     if not options:
         options = None

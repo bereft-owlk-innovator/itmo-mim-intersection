@@ -157,7 +157,7 @@ T-34 оценивает минимальное число прогонов дл�
 
 Выбор не пересматривался по результатам holdout (раздел 7 предрегистрации). От `BEST_PLAN` зависят З5, З6 и бонусы: они сравнивают свои варианты (фазовая схема, контроллер, физика) с этим планом и берут его как фиксированный. Базовый план `42/18/18/3` остаётся контрольным. В `scripts/fixed_peak.py` его передают как `--plan 30 13.2 10.8 3`.
 
-Повторение отложенной проверки для бонусов: `uv run python -m scripts.holdout --physics NAME --tag holdout-NAME` — те же SEED `901–930`, те же три плана и базовый; без `--physics` скрипт воспроизводит результат T-45 (`results/runs_holdout.csv`). `--physics` пересылается в `options["physics"]`; пока вариант не реализован в `batch_runs.py`, запуск завершается ошибкой.
+Повторение отложенной проверки для бонусов: `uv run python -m scripts.holdout --physics NAME --tag holdout-NAME` — те же SEED `901–930`, те же три плана и базовый; без `--physics` скрипт воспроизводит результат T-45 (`results/runs_holdout.csv`). `--physics` пересылается в `options["physics"]`; неизвестное имя завершает запуск ошибкой. Реализованы `pet` (B-3) и `permissive_left` (B-1, результат — `results/runs_holdout-permissive_left.csv`, раздел 5 отчёта; `BEST_PLAN` не пересматривался).
 
 ## Флаги CLI
 
@@ -168,7 +168,7 @@ T-34 оценивает минимальное число прогонов дл�
 | `--phase-scheme` | Схема фаз: двухфазная или выбранный вариант задания 5 |
 | `--controller` | Политика управления: фиксированный план или адаптивный контроллер |
 | `--peak-approach`, `--peak-start`, `--peak-end`, `--peak-factor` | Опциональный пик. Все четыре параметра задаются вместе. Въезд из N/E/S/W, начало и конец в секундах, множитель положительный. `--peak-multiplier` — синоним `--peak-factor` |
-| `--physics` | Вариант физических допущений; базовый режим использует исходную физику |
+| `--physics` | Вариант физических допущений: `pet` (счётчик PET, B-3) или `permissive_left` (B-1: левоповоротный ждёт у точки конфликта, пока во встречном прямом потоке нет машины в пределах критического интервала `LEFT_CRITICAL_GAP` = 4,5 с из `scenario.py`); без флага — исходная физика |
 
 Флаги плана и серии (реализованы в `batch_runs.py`; значения по умолчанию — в `--help`):
 
@@ -194,7 +194,7 @@ evaluate(plan, seeds, *, T=3600, W=300, demand_scale=0.95, options=None, workers
 evaluate_grid(plans, seeds, *, T=3600, W=300, demand_scale=0.95, options=None, workers=None) -> list[dict]
 ```
 
-`evaluate` возвращает по строке `run_once` на каждый SEED в порядке `seeds`; `evaluate_grid` — плоский список «план, затем SEED». `plan` — `Plan(cycle, ns_green, ew_green, clearance)`, словарь аргументов `make_plan` или `None` (базовый план `scenario.py`). `options` пока должен быть пустым: неподдерживаемые ключи вызывают `ValueError`, а не игнорируются. `summarize(rows)` строит строки `summary_*.csv`. Скрипты из `scripts/` запускаются из корня репозитория как `uv run python -m scripts.<имя>`.
+`evaluate` возвращает по строке `run_once` на каждый SEED в порядке `seeds`; `evaluate_grid` — плоский список «план, затем SEED». `plan` — `Plan(cycle, ns_green, ew_green, clearance)`, словарь аргументов `make_plan` или `None` (базовый план `scenario.py`). `options` принимает `controller`, `phase_scheme`, `physics` и параметры пика; неподдерживаемые ключи вызывают `ValueError`, а не игнорируются. `summarize(rows)` строит строки `summary_*.csv`. Скрипты из `scripts/` запускаются из корня репозитория как `uv run python -m scripts.<имя>`.
 
 ### Сравнение двух планов на общих и независимых потоках
 
