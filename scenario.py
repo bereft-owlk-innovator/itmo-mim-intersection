@@ -31,6 +31,9 @@ ARRIVALS = {
 demand_scale = 0.95
 
 
+# B-1: критический интервал (с) для левого поворота при `--physics permissive_left`.
+LEFT_CRITICAL_GAP = 4.5
+
 TURN_SHARES = {"left": 0.25, "straight": 0.60, "right": 0.15}
 
 

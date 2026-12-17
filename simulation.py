@@ -5,13 +5,14 @@ from dataclasses import dataclass
 import math
 import random
 
-from pet import PostEncroachment
+from pet import PostEncroachment, crossing_distances
 
 SIDES = "NESW"
 TURNS = ("left", "straight", "right")
 STOP = 364.0
 CHANGE = 150.0
 EXIT_LENGTH = 364.0
+CONFLICT_RADIUS = 15.0  # расстояние между центрами, меньше которого пара считается конфликтом
 # Пологается, что порядок жестко зафиксирован...
 GREEN_PHASES = {
     "two_phase": ("NS", "EW"),
@@ -305,7 +306,10 @@ class Simulation:
     def set_connections(self, connections):
         self.connections = validate_connections(connections)
         self.routes = {tuple(c): Route(c) for c in self.connections}
-        self.pet = PostEncroachment(self.routes.values()) if getattr(self.config, "PHYSICS", None) == "pet" else None
+        physics = getattr(self.config, "PHYSICS", None)
+        self.pet = PostEncroachment(self.routes.values()) if physics == "pet" else None
+        self.permissive_left = physics == "permissive_left"
+        self._crossings = {}
 
     def green(self, side, lane, turn):
         """Без функции светофора движение ничем не регулируется."""
@@ -329,6 +333,36 @@ class Simulation:
             and key[2] == destination(car.side, car.turn)
             and (lane is None or key[1] == lane)
         ]
+
+    def left_must_yield(self, car, route):
+        """B-1: есть ли во встречном прямом потоке машина, которая достигнет точки конфликта
+        с маршрутом `route` за критический интервал или ещё не покинула её окрестность."""
+        horizon = self.config.SPEED * getattr(self.config, "LEFT_CRITICAL_GAP", 4.5)
+        oncoming = SIDES[(SIDES.index(car.side) + 2) % 4]
+        for other in self.cars:
+            if other.side != oncoming or other.turn != "straight":
+                continue
+            if other.stage == "crossing":
+                routes, position = [other.route], other.s
+            elif (
+                other.stage == "approach"
+                and other.chosen
+                and self.green(oncoming, other.lane, other.turn)
+            ):
+                # У стоп-линии координата маршрута равна нулю.
+                routes, position = self.available(other, other.lane), other.s - STOP
+            else:
+                continue
+            for r in routes:
+                key = (route.key, r.key)
+                if key not in self._crossings:
+                    self._crossings[key] = crossing_distances(route, r)
+                if any(
+                    -CONFLICT_RADIUS <= along - position <= horizon
+                    for _, along in self._crossings[key]
+                ):
+                    return True
+        return False
 
     def position(self, car):
         if car.stage == "crossing":
@@ -502,6 +536,8 @@ class Simulation:
                             for o in self.cars
                         )
                     ]
+                    if self.permissive_left and car.turn == "left":
+                        free = [r for r in free if not self.left_must_yield(car, r)]
                     if free:
                         index = min(int(car.trajectory_pick * len(free)), len(free) - 1)
                         car.route = free[index]

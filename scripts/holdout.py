@@ -11,8 +11,8 @@ report/task4_preregistration.md, раздел 6, с учётом отклоне�
 
 Для бонусов повторите ту же проверку с другой физикой:
     uv run python -m scripts.holdout --physics NAME
-Значение уходит в `options["physics"]` и в столбец `physics`; вариант должен быть реализован
-в batch_runs.py, иначе прогон завершится ошибкой, а не молча пойдёт на исходной физике.
+Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet` и `permissive_left`
+(batch_runs.PHYSICS_VARIANTS), неизвестное имя завершает прогон ошибкой, а не молча идёт на исходной физике.
 
 Результат: таблицы в Markdown на stdout (и в --markdown), results/runs_<tag>.csv,
 results/summary_<tag>.csv (парные поля — по J) и results/holdout_pairs_<tag>.csv.
