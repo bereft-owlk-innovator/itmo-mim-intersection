@@ -11,6 +11,8 @@ SIDES = "NESW"
 TURNS = ("left", "straight", "right")
 STOP = 364.0
 CHANGE = 150.0
+STAGE_ORDER = {"approach": 0, "crossing": 1, "exit": 2}
+DISTANCE_EPS = 1e-9
 EXIT_LENGTH = 364.0
 CONFLICT_RADIUS = 15.0  # расстояние между центрами, меньше которого пара считается конфликтом
 # Пологается, что порядок жестко зафиксирован...
@@ -243,6 +245,11 @@ class Simulation:
             raise ValueError("SPEED должен быть положительным")
         if not math.isfinite(config.MIN_GAP) or config.MIN_GAP < 20:
             raise ValueError("MIN_GAP должен быть не меньше 20")
+        self.acceleration = None
+        if getattr(config, "PHYSICS", None) == "acceleration":
+            self.acceleration = config.ACCELERATION
+            if not math.isfinite(self.acceleration) or self.acceleration <= 0:
+                raise ValueError("ACCELERATION должно быть конечным и положительным")
         self.config = config
         self.arrival_rngs = {
             side: random.Random(config.SEED * 1000 + index)
@@ -418,6 +425,17 @@ class Simulation:
 
         self.phase_started_at = self.time
 
+    def _accelerate(self, speed, dt):
+        """Скорость в конце шага и путь при свободном разгоне до SPEED."""
+        cap = self.config.SPEED
+        if speed >= cap:
+            return cap, cap * dt
+        end = min(cap, speed + self.acceleration * dt)
+        # Разгон может закончиться внутри шага. Остаток едем со скоростью end.
+        ramp_time = (end - speed) / self.acceleration
+        distance = end * dt - 0.5 * (end - speed) * ramp_time
+        return end, distance
+
     def step(self, dt=0.05):
         self.time += dt
         cfg = self.config
@@ -467,8 +485,20 @@ class Simulation:
         if getattr(cfg, "CONTROLLER", "fixed") == "adaptive":
             self.update_adaptive_phase()
         # Впереди идущие машины обновляются первыми в пределах каждой стадии.
-        for car in sorted(self.cars, key=lambda c: c.s, reverse=True):
+        if self.acceleration is None:
+            ordered = sorted(self.cars, key=lambda c: c.s, reverse=True)
+            entry_gap = cfg.MIN_GAP
+        else:
+            # Координата s обнуляется на границах участков. Сначала перемещаем
+            # лидера на следующем участке, иначе очередь тормозит на каждом въезде.
+            ordered = sorted(self.cars, key=lambda c: (STAGE_ORDER[c.stage], c.s), reverse=True)
+            entry_gap = cfg.MIN_GAP - DISTANCE_EPS  # погрешность вычитания координат
+        for car in ordered:
             old_s = car.s
+            if self.acceleration is None:
+                distance = cfg.SPEED * dt
+            else:
+                end_speed, distance = self._accelerate(car.speed, dt)
             limit = math.inf
             if car.stage == "approach":
                 if not car.chosen and car.s >= CHANGE:
@@ -523,7 +553,12 @@ class Simulation:
                         and other.s > car.s
                     ):
                         limit = min(limit, other.s - cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
+                    elif (
+                        self.acceleration is not None and other.stage == "crossing"
+                        and other.s < entry_gap and len(routes) == 1 and other.route is routes[0]
+                    ):
+                        limit = min(limit, STOP + other.s - cfg.MIN_GAP)
+                car.s = max(car.s, min(car.s + distance, limit))
                 if car.s >= STOP and allowed:
                     # Не входить вплотную за машиной на той же траектории.
                     free = [
@@ -532,7 +567,7 @@ class Simulation:
                         if not any(
                             o.stage == "crossing"
                             and o.route.key == r.key
-                            and o.s < cfg.MIN_GAP
+                            and o.s < entry_gap
                             for o in self.cars
                         )
                     ]
@@ -543,8 +578,19 @@ class Simulation:
                         car.route = free[index]
                         car.stage, car.s = "crossing", 0.0
                         old_s = -max(0, STOP - old_s)
+                        if self.acceleration is not None:
+                            # На зелёный можно тронуться с самой линии уже в этом шаге.
+                            # Остаток пути ограничен зазором на выбранной траектории.
+                            car.s = max(0.0, old_s + distance)
+                            for other in self.cars:
+                                if (
+                                    other is not car and other.stage == "crossing"
+                                    and other.route is car.route
+                                ):
+                                    car.s = min(car.s, max(0.0, other.s - cfg.MIN_GAP))
             elif car.stage == "crossing":
-                limit = car.route.length
+                if self.acceleration is None:
+                    limit = car.route.length
                 for other in self.cars:
                     if other is car:
                         continue
@@ -552,12 +598,13 @@ class Simulation:
                         limit = min(limit, other.s-cfg.MIN_GAP)
                     if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
                         limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
+                car.s = max(car.s, min(car.s + distance, limit))
                 if self.pet is not None:
                     self.pet.advance(car.route.key, old_s, car.s, self.time, dt)
                 if car.s >= car.route.length:
                     old_s -= car.route.length
-                    car.stage, car.s = "exit", 0.0
+                    car.stage = "exit"
+                    car.s = 0.0 if self.acceleration is None else car.s - car.route.length
             else:
                 for other in self.cars:
                     if (
@@ -567,10 +614,24 @@ class Simulation:
                         and other.s > car.s
                     ):
                         limit = min(limit, other.s - cfg.MIN_GAP)
-                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
-            car.speed = max(0, (car.s - old_s) / dt)
+                car.s = max(car.s, min(car.s + distance, limit))
+            moved = car.s - old_s
+            mean_speed = max(0, moved / dt)
+            if self.acceleration is None:
+                car.speed = mean_speed
+            elif car.stage == "approach" and car.s == STOP:
+                # Осталась на линии из-за красного или занятой траектории.
+                car.speed = 0.0
+            elif car.stage == "approach" and not car.chosen and old_s < CHANGE and car.s == CHANGE:
+                # Округление координаты в точке выбора полосы не означает торможения.
+                car.speed = end_speed
+            elif moved + DISTANCE_EPS < distance:
+                # Препятствие ограничило путь. Не накапливаем скорость в очереди.
+                car.speed = min(end_speed, mean_speed)
+            else:
+                car.speed = end_speed
             if getattr(cfg, "COLLECT_STATS", False):
-                car.delay += dt * max(0, 1 - car.speed / cfg.SPEED)
+                car.delay += dt * max(0, 1 - mean_speed / cfg.SPEED)
 
         for car in self.cars[:]:
             if car.stage == "exit" and car.s >= EXIT_LENGTH:

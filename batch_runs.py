@@ -121,7 +121,7 @@ _RUN_ONCE_RESULT_KEYS = _META_KEYS + _METRIC_KEYS
 PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
 
 # Бонусные варианты физики (`--physics`); без флага действует исходная физика.
-PHYSICS_VARIANTS = ("pet", "permissive_left")
+PHYSICS_VARIANTS = ("pet", "permissive_left", "acceleration")
 
 #OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
 
@@ -926,7 +926,8 @@ def build_parser():
     p.add_argument(
         "--physics", choices=PHYSICS_VARIANTS, default=None,
         help="бонусная физика: pet — счётчик PET (B-3); permissive_left — левый поворот "
-             "уступает встречному прямому потоку (B-1). По умолчанию исходная физика",
+             "уступает встречному прямому потоку (B-1), "
+             "acceleration — ограниченный разгон (B-2). По умолчанию исходная физика",
     )
     return p
 

@@ -1,0 +1,729 @@
+diff --git a/batch_runs.py b/batch_runs.py
+--- a/batch_runs.py
++++ b/batch_runs.py
+@@ -121,7 +121,7 @@
+ PEAK_KEYS = ("peak_approach", "peak_start", "peak_end", "peak_multiplier")
+ 
+ # Бонусные варианты физики (`--physics`); без флага действует исходная физика.
+-PHYSICS_VARIANTS = ("pet", "permissive_left")
++PHYSICS_VARIANTS = ("pet", "permissive_left", "acceleration")
+ 
+ #OPTION_KEYS = ("peak_start", "peak_approach", "peak_end", "peak_multiplier")
+ 
+@@ -926,7 +926,8 @@
+     p.add_argument(
+         "--physics", choices=PHYSICS_VARIANTS, default=None,
+         help="бонусная физика: pet — счётчик PET (B-3); permissive_left — левый поворот "
+-             "уступает встречному прямому потоку (B-1). По умолчанию исходная физика",
++             "уступает встречному прямому потоку (B-1), "
++             "acceleration — ограниченный разгон (B-2). По умолчанию исходная физика",
+     )
+     return p
+ 
+diff --git a/simulation.py b/simulation.py
+--- a/simulation.py
++++ b/simulation.py
+@@ -11,6 +11,8 @@
+ TURNS = ("left", "straight", "right")
+ STOP = 364.0
+ CHANGE = 150.0
++STAGE_ORDER = {"approach": 0, "crossing": 1, "exit": 2}
++DISTANCE_EPS = 1e-9
+ EXIT_LENGTH = 364.0
+ CONFLICT_RADIUS = 15.0  # расстояние между центрами, меньше которого пара считается конфликтом
+ # Пологается, что порядок жестко зафиксирован...
+@@ -243,6 +245,11 @@
+             raise ValueError("SPEED должен быть положительным")
+         if not math.isfinite(config.MIN_GAP) or config.MIN_GAP < 20:
+             raise ValueError("MIN_GAP должен быть не меньше 20")
++        self.acceleration = None
++        if getattr(config, "PHYSICS", None) == "acceleration":
++            self.acceleration = config.ACCELERATION
++            if not math.isfinite(self.acceleration) or self.acceleration <= 0:
++                raise ValueError("ACCELERATION должно быть конечным и положительным")
+         self.config = config
+         self.arrival_rngs = {
+             side: random.Random(config.SEED * 1000 + index)
+@@ -417,6 +424,17 @@
+             raise ValueError(f"Неизвестная фаза светофора: {self.phase}")
+ 
+         self.phase_started_at = self.time
++
++    def _accelerate(self, speed, dt):
++        """Скорость в конце шага и путь при свободном разгоне до SPEED."""
++        cap = self.config.SPEED
++        if speed >= cap:
++            return cap, cap * dt
++        end = min(cap, speed + self.acceleration * dt)
++        # Разгон может закончиться внутри шага. Остаток едем со скоростью end.
++        ramp_time = (end - speed) / self.acceleration
++        distance = end * dt - 0.5 * (end - speed) * ramp_time
++        return end, distance
+ 
+     def step(self, dt=0.05):
+         self.time += dt
+@@ -467,8 +485,20 @@
+         if getattr(cfg, "CONTROLLER", "fixed") == "adaptive":
+             self.update_adaptive_phase()
+         # Впереди идущие машины обновляются первыми в пределах каждой стадии.
+-        for car in sorted(self.cars, key=lambda c: c.s, reverse=True):
++        if self.acceleration is None:
++            ordered = sorted(self.cars, key=lambda c: c.s, reverse=True)
++            entry_gap = cfg.MIN_GAP
++        else:
++            # Координата s обнуляется на границах участков. Сначала перемещаем
++            # лидера на следующем участке, иначе очередь тормозит на каждом въезде.
++            ordered = sorted(self.cars, key=lambda c: (STAGE_ORDER[c.stage], c.s), reverse=True)
++            entry_gap = cfg.MIN_GAP - DISTANCE_EPS  # погрешность вычитания координат
++        for car in ordered:
+             old_s = car.s
++            if self.acceleration is None:
++                distance = cfg.SPEED * dt
++            else:
++                end_speed, distance = self._accelerate(car.speed, dt)
+             limit = math.inf
+             if car.stage == "approach":
+                 if not car.chosen and car.s >= CHANGE:
+@@ -523,7 +553,12 @@
+                         and other.s > car.s
+                     ):
+                         limit = min(limit, other.s - cfg.MIN_GAP)
+-                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
++                    elif (
++                        self.acceleration is not None and other.stage == "crossing"
++                        and other.s < entry_gap and len(routes) == 1 and other.route is routes[0]
++                    ):
++                        limit = min(limit, STOP + other.s - cfg.MIN_GAP)
++                car.s = max(car.s, min(car.s + distance, limit))
+                 if car.s >= STOP and allowed:
+                     # Не входить вплотную за машиной на той же траектории.
+                     free = [
+@@ -532,7 +567,7 @@
+                         if not any(
+                             o.stage == "crossing"
+                             and o.route.key == r.key
+-                            and o.s < cfg.MIN_GAP
++                            and o.s < entry_gap
+                             for o in self.cars
+                         )
+                     ]
+@@ -543,8 +578,19 @@
+                         car.route = free[index]
+                         car.stage, car.s = "crossing", 0.0
+                         old_s = -max(0, STOP - old_s)
++                        if self.acceleration is not None:
++                            # На зелёный можно тронуться с самой линии уже в этом шаге.
++                            # Остаток пути ограничен зазором на выбранной траектории.
++                            car.s = max(0.0, old_s + distance)
++                            for other in self.cars:
++                                if (
++                                    other is not car and other.stage == "crossing"
++                                    and other.route is car.route
++                                ):
++                                    car.s = min(car.s, max(0.0, other.s - cfg.MIN_GAP))
+             elif car.stage == "crossing":
+-                limit = car.route.length
++                if self.acceleration is None:
++                    limit = car.route.length
+                 for other in self.cars:
+                     if other is car:
+                         continue
+@@ -552,12 +598,13 @@
+                         limit = min(limit, other.s-cfg.MIN_GAP)
+                     if other.stage == "exit" and other.route.key[2:] == car.route.key[2:]:
+                         limit = min(limit, car.route.length+other.s-cfg.MIN_GAP)
+-                car.s = max(car.s, min(car.s+cfg.SPEED*dt, limit))
++                car.s = max(car.s, min(car.s + distance, limit))
+                 if self.pet is not None:
+                     self.pet.advance(car.route.key, old_s, car.s, self.time, dt)
+                 if car.s >= car.route.length:
+                     old_s -= car.route.length
+-                    car.stage, car.s = "exit", 0.0
++                    car.stage = "exit"
++                    car.s = 0.0 if self.acceleration is None else car.s - car.route.length
+             else:
+                 for other in self.cars:
+                     if (
+@@ -567,10 +614,24 @@
+                         and other.s > car.s
+                     ):
+                         limit = min(limit, other.s - cfg.MIN_GAP)
+-                car.s = max(car.s, min(car.s + cfg.SPEED * dt, limit))
+-            car.speed = max(0, (car.s - old_s) / dt)
++                car.s = max(car.s, min(car.s + distance, limit))
++            moved = car.s - old_s
++            mean_speed = max(0, moved / dt)
++            if self.acceleration is None:
++                car.speed = mean_speed
++            elif car.stage == "approach" and car.s == STOP:
++                # Осталась на линии из-за красного или занятой траектории.
++                car.speed = 0.0
++            elif car.stage == "approach" and not car.chosen and old_s < CHANGE and car.s == CHANGE:
++                # Округление координаты в точке выбора полосы не означает торможения.
++                car.speed = end_speed
++            elif moved + DISTANCE_EPS < distance:
++                # Препятствие ограничило путь. Не накапливаем скорость в очереди.
++                car.speed = min(end_speed, mean_speed)
++            else:
++                car.speed = end_speed
+             if getattr(cfg, "COLLECT_STATS", False):
+-                car.delay += dt * max(0, 1 - car.speed / cfg.SPEED)
++                car.delay += dt * max(0, 1 - mean_speed / cfg.SPEED)
+ 
+         for car in self.cars[:]:
+             if car.stage == "exit" and car.s >= EXIT_LENGTH:
+diff --git a/scenario.py b/scenario.py
+--- a/scenario.py
++++ b/scenario.py
+@@ -10,6 +10,9 @@
+ SEED = 7
+ SPEED = 42.0
+ MIN_GAP = 27.0
++
++# B-2, только --physics acceleration. Разгон 0 → 42 за 3 с.
++ACCELERATION = 14.0  # условные единицы расстояния / с²
+ 
+ # 0: внутренняя полоса (налево), 1: средняя (прямо), 2: внешняя (направо).
+ SIDES = "NESW"
+diff --git a/scripts/holdout.py b/scripts/holdout.py
+--- a/scripts/holdout.py
++++ b/scripts/holdout.py
+@@ -11,8 +11,11 @@
+ 
+ Для бонусов повторите ту же проверку с другой физикой:
+     uv run python -m scripts.holdout --physics NAME
+-Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet` и `permissive_left`
++Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet`, `permissive_left` и `acceleration`
+ (batch_runs.PHYSICS_VARIANTS), неизвестное имя завершает прогон ошибкой, а не молча идёт на исходной физике.
++
++Для acceleration по умолчанию зафиксированы три плана из раздела 5 отчёта.
++Можно явно передать --plans или заново выбрать планы по --grid-runs PATH.
+ 
+ Результат: таблицы в Markdown на stdout (и в --markdown), results/runs_<tag>.csv,
+ results/summary_<tag>.csv (парные поля — по J) и results/holdout_pairs_<tag>.csv.
+@@ -28,6 +31,7 @@
+ import scenario
+ from batch_runs import (
+     _RUN_ONCE_RESULT_KEYS,
++    PHYSICS_VARIANTS,
+     SUMMARY_COLUMNS,
+     Plan,
+     evaluate_grid,
+@@ -47,6 +51,12 @@
+ OBJECTIVE = "accumulated_delay_machine_sec"
+ BASE_CYCLE, BASE_SHARE = 42, 0.50
+ TOP_N = 3
++# Фиксируем состав сравнения до запуска B-2, см. report/05-accelerated-search.md.
++T45_PLANS = (
++    Plan(30.0, 13.2, 10.8, 3.0),
++    Plan(30.0, 14.4, 9.6, 3.0),
++    Plan(30.0, 15.6, 8.4, 3.0),
++)
+ PAIR_COLUMNS = (
+     "plan_id", "paired_with_plan_id", "physics", "metric", "n",
+     "mean", "std", "ci95_low", "ci95_high",
+@@ -114,7 +124,7 @@
+         help="множитель спроса (scenario.py: demand_scale)",
+     )
+     p.add_argument(
+-        "--physics", default=None, metavar="NAME",
++        "--physics", choices=PHYSICS_VARIANTS, default=None,
+         help="вариант физических допущений для бонусов; по умолчанию — исходная физика",
+     )
+     p.add_argument(
+@@ -125,7 +135,7 @@
+         "--base", type=parse_plan, default=None, metavar="C,NS,EW,CL",
+         help="базовый план для парных разностей (по умолчанию scenario.py: 42/18/18/3)",
+     )
+-    p.add_argument("--grid-runs", type=Path, default=GRID_RUNS, help="прогоны перебора З4")
++    p.add_argument("--grid-runs", type=Path, help="CSV перебора З4 для повторного выбора планов")
+     p.add_argument("--workers", type=int, default=None, help="число процессов (по умолчанию — ядра)")
+     p.add_argument("--tag", default=None, help="суффикс файлов (holdout или holdout-<physics>)")
+     p.add_argument("--markdown", type=Path, default=None, metavar="PATH", help="сохранить таблицы")
+@@ -220,7 +230,12 @@
+         p.error("tag может содержать только буквы, цифры, '_', '.', '-'")
+ 
+     base = a.base or make_plan()
+-    plans = list(a.plans) if a.plans else pick_top_plans(a.grid_runs)
++    if a.plans:
++        plans = a.plans
++    elif a.physics == "acceleration" and a.grid_runs is None:
++        plans = T45_PLANS
++    else:
++        plans = pick_top_plans(a.grid_runs or GRID_RUNS)
+     plans = [pl for pl in plans if pl != base]
+     options = None if a.physics is None else {"physics": a.physics}
+ 
+diff --git a/CONTRACT.md b/CONTRACT.md
+--- a/CONTRACT.md
++++ b/CONTRACT.md
+@@ -157,7 +157,13 @@
+ 
+ Выбор не пересматривался по результатам holdout (раздел 7 предрегистрации). От `BEST_PLAN` зависят З5, З6 и бонусы: они сравнивают свои варианты (фазовая схема, контроллер, физика) с этим планом и берут его как фиксированный. Базовый план `42/18/18/3` остаётся контрольным. В `scripts/fixed_peak.py` его передают как `--plan 30 13.2 10.8 3`.
+ 
+-Повторение отложенной проверки для бонусов: `uv run python -m scripts.holdout --physics NAME --tag holdout-NAME` — те же SEED `901–930`, те же три плана и базовый; без `--physics` скрипт воспроизводит результат T-45 (`results/runs_holdout.csv`). `--physics` пересылается в `options["physics"]`; неизвестное имя завершает запуск ошибкой. Реализованы `pet` (B-3) и `permissive_left` (B-1, результат — `results/runs_holdout-permissive_left.csv`, раздел 5 отчёта; `BEST_PLAN` не пересматривался).
++Повторение отложенной проверки для бонусов: `uv run python -m scripts.holdout --physics NAME --tag holdout-NAME` — те же SEED `901–930`, те же три плана и базовый; без `--physics` скрипт воспроизводит результат T-45 (`results/runs_holdout.csv`). `--physics` пересылается в `options["physics"]`; неизвестное имя завершает запуск ошибкой. Реализованы `acceleration` (B-2), `pet` (B-3) и `permissive_left` (B-1, результат — `results/runs_holdout-permissive_left.csv`, раздел 5 отчёта; `BEST_PLAN` не пересматривался).
++
++### B-2. Ограниченное ускорение при старте
++
++`python -m scripts.holdout --physics acceleration` проверяет базовый план и зафиксированную тройку T-45 из раздела 5 без CSV сетки. Для явного выбора остаются `--plans` и `--grid-runs`. Параметры T-45 заданы в разделе 7 предрегистрации и в скрипте. Для обоих режимов используются `T = 3600`, `W = 300`, спрос `0.95`, SEED `901–930`. Файлы B-2 получают суффикс `holdout-acceleration`. Строки прогонов, сводки и парных разностей содержат `physics=acceleration`. Значение `BEST_PLAN` сохраняется.
++
++В B-2 `ACCELERATION = 14.0` усл. ед./с² задаётся в `scenario.py`. С момента выезда на схему или возобновления движения скорость свободной машины в конце шага равна `min(SPEED, v + ACCELERATION · dt)`. Путь за шаг учитывает достижение предельной скорости внутри шага. Торможение из-за красного или занятого пути остаётся мгновенным. В очереди учитываются ожидающие вне схемы и машины со скоростью на конец шага ниже 1. Для индивидуальной задержки используется средняя скорость за шаг по фактическому пути. Для целевой функции `J` сохранён интеграл очереди с шагом 0,05 с. Без флага, с `pet` и с `permissive_left` режим B-2 выключен.
+ 
+ ## Флаги CLI
+ 
+@@ -168,7 +174,7 @@
+ | `--phase-scheme` | Схема фаз: двухфазная или выбранный вариант задания 5 |
+ | `--controller` | Политика управления: фиксированный план или адаптивный контроллер |
+ | `--peak-approach`, `--peak-start`, `--peak-end`, `--peak-factor` | Опциональный пик. Все четыре параметра задаются вместе. Въезд из N/E/S/W, начало и конец в секундах, множитель положительный. `--peak-multiplier` — синоним `--peak-factor` |
+-| `--physics` | Вариант физических допущений: `pet` (счётчик PET, B-3) или `permissive_left` (B-1: левоповоротный ждёт у точки конфликта, пока во встречном прямом потоке нет машины в пределах критического интервала `LEFT_CRITICAL_GAP` = 4,5 с из `scenario.py`); без флага — исходная физика |
++| `--physics` | Вариант физических допущений: `acceleration` (B-2, ограниченное ускорение при старте), `pet` (счётчик PET, B-3) или `permissive_left` (B-1: левоповоротный ждёт у точки конфликта, пока во встречном прямом потоке нет машины в пределах критического интервала `LEFT_CRITICAL_GAP` = 4,5 с из `scenario.py`); без флага — исходная физика |
+ 
+ Флаги плана и серии (реализованы в `batch_runs.py`; значения по умолчанию — в `--help`):
+ 
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -49,3 +49,47 @@
+ Если очередь не восстановилась к `T`, время отсутствует. Среднее и ДИ
+ показываются по наблюдаемым временам, парный ДИ — по SEED, на которых
+ восстановились обе политики, с указанием числа таких пар.
++
++## B-2. Ограниченное ускорение при старте
++
++Выполняйте из корня проекта. Достаточно Python 3.10+ и стандартной библиотеки.
++Если используете uv, перед командами можно добавить `uv run`.
++
++```sh
++python -m unittest -v test_acceleration
++python -m scripts.holdout --physics acceleration
++```
++
++Вторая команда запускает все 120 прогонов B-2. Скрипт берёт три плана из раздела 5.
++Файл перебора не требуется. Таблицы печатаются в терминал, CSV записываются в
++`results/` с суффиксом `holdout-acceleration`. Повторный запуск с тем же
++суффиксом перезаписывает свои файлы. Для другой серии задайте `--tag`.
++Параметр `--workers 4` ограничивает число процессов.
++
++Для контрольной серии T-45 без CSV перебора передайте те же планы явно.
++При наличии исходной сетки работает и прежняя команда `python -m scripts.holdout`.
++
++```sh
++python -m scripts.holdout --plans 30,13.2,10.8,3 30,14.4,9.6,3 30,15.6,8.4,3
++```
++
++Проверка влияния старта на оценку Уэбстера занимает несколько секунд.
++
++```sh
++python -m scripts.acceleration_webster
++python -m scripts.acceleration_webster --physics acceleration
++```
++
++Ускорение выбирается через `--physics acceleration` и в `batch_runs.py`.
++Без `--physics` старт мгновенный. Значения `pet` и `permissive_left` включают
++свои независимые эксперименты. Пример короткого запуска B-2 вне holdout
++
++```sh
++python batch_runs.py --physics acceleration --seeds 101-102 --seconds 60 --warmup 10 --tag b2-check --no-demand-log
++```
++
++Подробности и таблицы B-2 приведены в [разделе 5](report/05-accelerated-search.md).
++
++Если оба набора CSV готовы, команда `python -m scripts.compare_acceleration`
++сопоставит значения J по SEED, оценит изменение выигрыша относительно базы
++и сравнит два других плана с `BEST_PLAN`.
+diff --git a/report/task4_preregistration.md b/report/task4_preregistration.md
+--- a/report/task4_preregistration.md
++++ b/report/task4_preregistration.md
+@@ -109,3 +109,9 @@
+ **Что изменено.** До исправления `batch_runs.py` делил интервалы прибытия на `demand_scale`, а `Simulation` ещё раз делил их на `rate_multiplier = 0,95` из `scenario.py`. При `--demand-scale 0.95` эффективный множитель был `0,95 × 0,95 = 0,9025`. Теперь интервалы делятся на `demand_scale` один раз.
+ 
+ **Влияние на результат.** Сетка `201–210`, ускоренный поиск и выбор трёх планов сделаны при эффективном спросе `0,9025`, хотя столбец `demand_scale` в CSV содержит `0,95`. Проверка: план `30 / 12 / 12`, SEED `201`, накопленная задержка `26928,45` при `--demand-scale 0.9025` на новом коде совпадает со значением в `runs_grid-201-210.csv`, а при `0.95` равна `28352,2`. Holdout запущен на исправленном коде при `--demand-scale 0.95`, как требует раздел 7. Выбор трёх планов и `BEST_PLAN` не пересматривались (раздел 7), абсолютные `J` на holdout несопоставимы с `J` сетки. Двойное деление затрагивает только прогоны с явным `--demand-scale ≠ 1` до `9e0c988` (в частности, `runs_grid-201-210.csv`); прогоны с `demand_scale = 1,0` (например, `runs_t24.csv`) давали эффективные `0,95` и верны.
++
++### Дополнение B-2 (2026-12-19). Ограниченное ускорение при старте
++
++После исходной проверки T-45, до просмотра результатов B-2, для отдельного эксперимента выбран разгон от 0 до 42 за 3 с (`a = 14` усл. ед./с²). Он применяется при появлении на схеме и при возобновлении движения после остановки только с `--physics acceleration`. Ограничение на торможение не вводится. Сохраняются целевая функция, критерий очереди, три кандидата и базовый план, SEED 901–930, T = 3600 с, W = 300 с и множитель спроса 0,95. По результатам бонуса план повторно не выбирается. Проверяется, сохранится ли выигрыш ранее выбранного плана относительно базового при дополнительных потерях на разгон.
++
++При проверке B-2 на искусственной очереди до анализа бонусного holdout обнаружено ложное торможение у стоп-линии из-за порядка обновления координат. Пробный запуск прерван, его данные не использованы. В B-2 сначала двигаются машины на выезде, затем на перекрёстке и на подходе. Неиспользованный путь при переходе через стоп-линию на зелёный и на выезд переносится в следующий участок с учётом зазора. В исходном режиме порядок и обработка границ сохранены.
+diff --git a/report/05-accelerated-search.md b/report/05-accelerated-search.md
+--- a/report/05-accelerated-search.md
++++ b/report/05-accelerated-search.md
+@@ -67,6 +67,71 @@
+ 
+ **Вывод.** Заключение T-45 изменилось частично. Сохранилось: все три плана с `CYCLE = 30` лучше базового по `J` (у `15,6 / 8,4` разность незначима), а конфликты упали примерно с `850–920` до `110–126`: левые повороты почти перестали пересекаться со встречным потоком. Изменилось: ожидание в левой полосе делает перекрёсток почти насыщенным (`J` вырос в `3–6` раз, очередь N/S у базового плана `≈ 21–24` машины), поэтому нагрузка на зелёное время выросла, а порядок планов стал другим. `30 / 14,4 / 9,6` теперь лучше `BEST_PLAN = 30 / 13,2 / 10,8` по `J` на `27189` маш·с (парный ДИ `[15651; 38726]`), `30 / 15,6 / 8,4` хуже обоих (на E/W очередь `≈ 19–20` — слабая фаза EW не справляется), а выигрыш по конфликтам у `13,2 / 10,8` и `14,4 / 9,6` отсутствует: у них конфликтов больше, чем у базового, на `9` и `14`. Следовательно, вывод «`BEST_PLAN` — лучший из проверенных» при этой физике не подтверждается: по предрегистрации (раздел 7) выбор не пересматривается и `BEST_PLAN` в `CONTRACT.md` остаётся прежним, а `30 / 14,4 / 9,6` фиксируется как кандидат при учёте уступки встречным. Границы вывода: результат зависит от критического интервала `4,5` с и не проверялся при других значениях, разброс `J` между SEED велик (у базового плана `72–708` тыс. маш·с), а штраф за ожидание не учитывает занятие перекрёстка в конце зелёного.
+ 
++## Бонус B-2. Ограниченное ускорение при старте
++
++При первом выезде на схему и после каждой остановки машина разгоняется до `SPEED = 42` за 3 с. В условии величина ускорения не задана. Для опыта до просмотра результатов выбрано `a = 14` усл. ед./с². С шагом 0,05 с скорость свободной машины растёт на 0,7 за шаг. Тест подтверждает монотонный рост до 42 за 60 шагов, путь 63 усл. ед. за это время и сохранение предельной скорости. Торможение остаётся мгновенным. Режим включается только через `--physics acceleration`.
++
++В конце шага свободная скорость равна `v₁ = min(SPEED, v₀ + a·dt)`. В течение `τ = (v₁ − v₀)/a` скорость растёт линейно, оставшееся время машина движется равномерно. Путь до ограничений равен `v₁·dt − (v₁ − v₀)·τ/2`. Сигнал и зазор ограничивают фактическое перемещение. В B-2 лидеры на следующем участке обновляются первыми, остаток пути через открытую стоп-линию и границу выезда сохраняется. Так машина не начинает ложный повторный разгон на границе. Эта обработка границ также немного меняет интервалы проезда уже разогнавшихся машин.
++
++**Условия проверки.** Базовый план и три кандидата из T-45, по 30 общих SEED 901–930, 120 полных прогонов в каждом режиме. Горизонт 3 600 с, прогрев 300 с, множитель спроса 0,95. Сохранились двухфазная схема, фиксированное управление, `MIN_GAP = 27` и `CLEARANCE = 3` с. Повторное использование тех же SEED проверяет устойчивость вывода T-45 к новой физике. Планы и величина ускорения по этим данным не подбирались.
++
++**Метрики.** Как в T-45, `J` равна сумме длин очереди на каждом шаге после прогрева, умноженной на 0,05 с и усреднённой по SEED. В очереди учитываются ожидающие вне схемы и машины на схеме со скоростью ниже 1. Поэтому при движении со скоростью от 1 до 42 часть потерь разгона учитывается только в индивидуальной задержке по пройденному пути. Очереди по въездам усреднены по секундным отсчётам. Конфликты отражают новые сближения центров машин на перекрёстке на расстояние меньше 15 усл. ед.
++
++### Сравнение при включённом разгоне
++
++В таблицах приведены средние и двусторонние 95% ДИ Стьюдента по 30 SEED. Длительности в первой колонке указаны в секундах в порядке «цикл / NS / EW». Единицы измерения для J — маш·с, для очереди — автомобили.
++
++| План | J | очередь N | очередь E | очередь S | очередь W | конфликты |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| 42 / 18 / 18 (базовый) | 48880 [48132; 49628] | 4,80 [4,65; 4,95] | 2,78 [2,73; 2,83] | 4,91 [4,73; 5,09] | 2,72 [2,67; 2,76] | 1454,0 [1430,6; 1477,4] |
++| **30 / 13,2 / 10,8** | 40119 [39492; 40745] | 3,71 [3,58; 3,84] | 2,52 [2,46; 2,57] | 3,81 [3,66; 3,96] | 2,45 [2,40; 2,50] | 1354,0 [1335,1; 1373,0] |
++| 30 / 14,4 / 9,6 | 39929 [39308; 40550] | 3,40 [3,28; 3,52] | 2,74 [2,68; 2,80] | 3,51 [3,37; 3,65] | 2,67 [2,62; 2,73] | 1335,7 [1316,6; 1354,9] |
++| 30 / 15,6 / 8,4 | 40016 [39388; 40644] | 3,13 [3,01; 3,25] | 2,98 [2,91; 3,04] | 3,24 [3,10; 3,38] | 2,91 [2,85; 2,96] | 1317,1 [1296,7; 1337,5] |
++
++Парные разности «план − базовый» на общих SEED. Звёздочка отмечает ДИ, не содержащий 0 до округления.
++
++| План | ΔJ | Δочередь N | Δочередь E | Δочередь S | Δочередь W | Δконфликты |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| **30 / 13,2 / 10,8** | -8761 [-9004; -8519] \* | -1,09 [-1,14; -1,04] \* | -0,27 [-0,29; -0,24] \* | -1,10 [-1,15; -1,05] \* | -0,26 [-0,30; -0,23] \* | -99,9 [-114,1; -85,7] \* |
++| 30 / 14,4 / 9,6 | -8951 [-9213; -8689] \* | -1,40 [-1,44; -1,35] \* | -0,04 [-0,06; -0,01] \* | -1,40 [-1,45; -1,35] \* | -0,04 [-0,07; -0,01] \* | -118,2 [-131,6; -104,9] \* |
++| 30 / 15,6 / 8,4 | -8864 [-9144; -8585] \* | -1,67 [-1,72; -1,62] \* | 0,20 [0,17; 0,22] \* | -1,67 [-1,72; -1,62] \* | 0,19 [0,16; 0,22] \* | -136,8 [-149,7; -124,0] \* |
++
++### Изменилось ли заключение T-45
++
++**Основной вывод сохранился.** При ограниченном разгоне все три плана с циклом 30 с снижают J и число модельных конфликтов относительно базы с циклом 42 с. Для `BEST_PLAN = 30 / 13,2 / 10,8 / 3` средняя J выросла с 27 916 до 40 119 маш·с. У базы она выросла сильнее, с 36 290 до 48 880 маш·с. Поэтому абсолютный выигрыш выбранного плана увеличился с 8 374 до 8 761 маш·с, а относительный сократился с 23,1% до 17,9%. Парное изменение выигрыша по одним и тем же SEED равно +388 маш·с (95% ДИ от 96 до 680 маш·с). Средняя очередь у выбранного плана меньше базовой на всех въездах. Число конфликтов при разгоне выше, чем без него, но в рамках B-2 выбранный план даёт на 99,9 конфликта меньше базы (95% ДИ снижения от 85,7 до 114,1).
++
++Наименьшую среднюю J в обеих проверках показал план 30 / 14,4 / 9,6. При разгоне он опережает `BEST_PLAN` на 189 маш·с, или 0,47% (парный 95% ДИ выигрыша от 117 до 261 маш·с). У этого плана с разгоном очереди E и W чуть ниже базовых. У плана 30 / 15,6 / 8,4 они остаются выше базовых. По разделу 7 предрегистрации **выбор BEST_PLAN не пересматривается**. Все разности рассчитаны до округления по отдельным SEED. Интервалы приведены для каждого сравнения отдельно.
++
++**Ограничение вывода.** В последний момент прогона картина иная. Без разгона у `BEST_PLAN` в очереди в среднем 6,7 машины против 10,6 у базы. С разгоном в момент T у него 21,3 машины против 14,8 у базы. У планов разные положения внутри цикла на 3 600-й секунде. Конечная очередь чувствительна к моменту измерения, тогда как J учитывает весь интервал после прогрева. Результат относится к принятому ускорению и правилам движения B-2.
++
++### Потерянное время и цикл Уэбстера
++
++Для отдельной оценки восемь машин поставлены в очередь на прямой полосе N с интервалом `MIN_GAP`. Первая машина находится на стоп-линии. После включения зелёного нет новых прибытий. Время въезда на перекрёсток автомобиля с номером i обозначено tᵢ.
++
++| Режим | Моменты въезда t₁…t₈, с | Интервал h, с | Потеря на фазу, с | L, с | Y | C₀, с |
++| --- | --- | ---: | ---: | ---: | ---: | ---: |
++| Исходный | 0,05 · 0,75 · 1,45 · 2,15 · 2,85 · 3,55 · 4,25 · 4,95 | 0,70 | 0,00 | 6,00 | 0,2909 | 19,74 |
++| С разгоном | 0,05 · 2,00 · 2,80 · 3,45 · 4,10 · 4,75 · 5,40 · 6,05 | 0,65 | 1,45 | 8,90 | 0,2702 | 25,14 |
++
++Средний интервал после разгона оценён как `h = (t₈ − t₄)/4`. В обоих режимах первая машина фиксируется на первом шаге. Для оценки дополнительной потери в начале зелёного вычитаем из первых трёх интервалов время трёх машин при установившемся потоке. При разгоне `ℓ = (t₄ − t₁) − 3h = 3,40 − 1,95 = 1,45 с`. Это близко к эквивалентной потере свободного старта `SPEED/(2a) = 1,5 с`. При двух насыщенных фазах **L = 2·CLEARANCE + 2ℓ** растёт с 6,00 до 8,90 с за цикл. Стартовая потеря начисляется один раз на фазу. У параллельных полос разгон идёт одновременно.
++
++Поток насыщения на прямой полосе `s = 1/h` составил 1,429 и 1,538 авт./с. Небольшое сокращение h связано с дискретным шагом и переносом остатка пути через стоп-линию в B-2. В каждой фазе критической считаем наиболее нагруженную прямую полосу. Встречные потоки получают зелёный одновременно. При доле прямых 0,60 номинальные интенсивности равны `q_NS = 0,95·0,60/2,4 = 0,2375` и `q_EW = 0,95·0,60/3,2 = 0,178125` авт./с. Тогда `Y = (q_NS + q_EW)/s`.
++
++По формуле Уэбстера из п. 6.4 условия **C₀ = (1,5L + 5)/(1 − Y)**. При фиксированном Y < 1 рост потерь удлиняет рекомендуемый цикл. Здесь небольшое снижение Y частично компенсировало рост L. Оценка C₀ выросла с 19,74 до 25,14 с. Обе оценки ниже нижней границы перебора в 30 с. Расчёт приближённый, поскольку учитывает насыщенную прямую полосу, а в основном опыте очереди меняются, автомобили выбирают манёвр и конкурируют на общем подходе. Длины цикла менее 30 с на holdout не сравнивались.
++
++### Воспроизведение B-2
++
++```sh
++python -m unittest -v test_acceleration
++python -m scripts.holdout --plans 30,13.2,10.8,3 30,14.4,9.6,3 30,15.6,8.4,3
++python -m scripts.holdout --physics acceleration
++python -m scripts.compare_acceleration
++python -m scripts.acceleration_webster
++python -m scripts.acceleration_webster --physics acceleration
++```
++
++Результаты повторной проверки находятся в `results/runs_holdout-acceleration.csv`, `results/summary_holdout-acceleration.csv` и `results/holdout_pairs_holdout-acceleration.csv`. Контрольные файлы имеют те же имена без суффикса `-acceleration`.
++
+ ## Отклонения от предрегистрации
+ 
+ - Золотое сечение добавлено как дополнительный метод и в отложенную проверку (T-45) не передаётся.
+diff --git a/test_acceleration.py b/test_acceleration.py
+new file mode 100644
+--- /dev/null
++++ b/test_acceleration.py
+@@ -0,0 +1,164 @@
++"""Регрессионные проверки B-2. Запуск из корня проекта через unittest."""
++
++import csv
++import io
++import math
++import tempfile
++import unittest
++from contextlib import redirect_stderr, redirect_stdout
++from pathlib import Path
++from unittest.mock import patch
++
++import batch_runs
++from batch_runs import DT, make_config, simulate
++from scripts import holdout
++from scripts.acceleration_webster import estimate
++from simulation import Car, Simulation, STOP
++
++
++def empty_road(physics="acceleration"):
++    cfg = make_config(101, options={"physics": physics})
++    cfg.SIGNAL_MODE = "off"
++    sim = Simulation(cfg)
++    sim.next_arrival = dict.fromkeys(cfg.SIDES, math.inf)
++    return sim
++
++
++class AccelerationChecks(unittest.TestCase):
++    def test_monotonic_start_until_cap(self):
++        sim = empty_road()
++        cfg = sim.config
++        car = Car(1, "N", "straight", 0)
++        sim.pending["N"].append(car)
++        self.assertEqual(car.speed, 0)
++        n = math.ceil(cfg.SPEED / cfg.ACCELERATION / DT)
++        for step in range(1, n + 5):
++            previous = car.speed
++            sim.step(DT)
++            self.assertAlmostEqual(car.speed, min(step * DT * cfg.ACCELERATION, cfg.SPEED))
++            if step <= n:
++                self.assertGreater(car.speed, previous)
++            self.assertLessEqual(car.speed, cfg.SPEED)
++            if step == n:
++                self.assertAlmostEqual(car.s, 63.0)
++        self.assertEqual(car.speed, cfg.SPEED)
++
++    def test_cap_inside_timestep(self):
++        sim = empty_road()
++        car = Car(1, "N", "straight", 0, speed=41.0)
++        sim.cars = [car]
++        sim.step(0.1)
++        self.assertEqual(car.speed, 42)
++        # Разгон до 42 занимает лишь 1/14 с из 0,1 с.
++        self.assertAlmostEqual(car.s, 42 * 0.1 - 0.5 / 14)
++
++    def test_red_then_green_no_stored_speed(self):
++        sim = empty_road()
++        sim.config.green = lambda *args: False
++        car = Car(1, "N", "straight", 0, chosen=True, s=STOP - 1, speed=42)
++        sim.cars = [car]
++        for _ in range(20):
++            sim.step()
++            self.assertEqual((car.stage, car.s, car.speed), ("approach", STOP, 0))
++        sim.config.green = lambda *args: True
++        sim.step()
++        self.assertEqual(car.stage, "crossing")
++        self.assertAlmostEqual(car.speed, sim.config.ACCELERATION * DT)
++        self.assertAlmostEqual(car.s, 0.5 * sim.config.ACCELERATION * DT**2)
++        for _ in range(10):
++            previous = car.speed
++            sim.step()
++            self.assertGreater(car.speed, previous)
++
++    def test_stopped_leader_and_gap_across_stop_line(self):
++        sim = empty_road()
++        sim.config.green = lambda *args: False
++        gap = sim.config.MIN_GAP
++        lead = Car(1, "N", "straight", 0, chosen=True, s=STOP)
++        follow = Car(2, "N", "straight", 0, chosen=True, s=STOP - gap)
++        sim.cars = [follow, lead]
++        for _ in range(10):
++            sim.step()
++            self.assertEqual(follow.speed, 0)
++        sim.config.green = lambda *args: True
++        for _ in range(75):
++            sim.step()
++            position = follow.s - STOP if follow.stage == "approach" else follow.s
++            self.assertGreaterEqual(lead.s - position, gap - 1e-8)
++        self.assertEqual(follow.stage, "crossing")
++        self.assertEqual(follow.speed, sim.config.SPEED)
++
++    def test_no_false_restart_at_change_crossing_or_exit(self):
++        sim = empty_road()
++        car = Car(1, "N", "straight", 0, lane_tiebreakers=(0.1, 0.2, 0.3))
++        sim.cars = [car]
++        stages = set()
++        for step in range(1, 381):
++            sim.step()
++            stages.add(car.stage)
++            self.assertAlmostEqual(car.speed, min(14 * DT * step, 42))
++        self.assertEqual(stages, {"approach", "crossing", "exit"})
++
++    def test_original_start_without_flag_or_with_other_physics(self):
++        for mode in (None, "pet", "permissive_left"):
++            with self.subTest(mode=mode):
++                sim = empty_road(mode)
++                car = Car(1, "S", "straight", 0)
++                sim.cars = [car]
++                sim.step()
++                self.assertEqual(car.speed, sim.config.SPEED)
++                self.assertEqual(car.s, sim.config.SPEED * DT)
++        for parser in (batch_runs.build_parser(), holdout.build_parser()):
++            self.assertIsNone(parser.parse_args([]).physics)
++            self.assertEqual(parser.parse_args(["--physics", "acceleration"]).physics, "acceleration")
++
++    def test_invalid_acceleration_only_rejected_when_enabled(self):
++        for a in (0, -1, math.nan, math.inf):
++            with self.subTest(a=a):
++                cfg = make_config(101)
++                cfg.ACCELERATION = a
++                Simulation(cfg)
++                cfg.PHYSICS = "acceleration"
++                with self.assertRaisesRegex(ValueError, "ACCELERATION"):
++                    Simulation(cfg)
++
++    def test_common_input_and_mode_in_results(self):
++        base = simulate(None, 101, 60, 10, demand_log=True)
++        bonus = simulate(None, 101, 60, 10, options={"physics": "acceleration"}, demand_log=True)
++        self.assertEqual(base.demand_log, bonus.demand_log)
++        self.assertIsNone(base.row["physics"])
++        self.assertEqual(bonus.row["physics"], "acceleration")
++        self.assertNotEqual(base.row["accumulated_delay_machine_sec"],
++                            bonus.row["accumulated_delay_machine_sec"])
++        self.assertEqual(len(batch_runs.summarize([base.row, bonus.row])), 2)
++
++    def test_saturated_queue_loses_time_only_at_start(self):
++        _, _, loss_base, lost_base, _, _ = estimate()
++        times, h, loss, lost, _, _ = estimate("acceleration")
++        self.assertAlmostEqual(loss_base, 0)
++        self.assertGreater(loss, 0)
++        self.assertAlmostEqual(lost - lost_base, 2 * loss)
++        for i in range(4, len(times)):
++            self.assertAlmostEqual(times[i] - times[i - 1], h, delta=DT + 1e-9)
++
++    def test_holdout_cli_without_grid(self):
++        # Только короткая проверка записи файлов, вне holdout.
++        with tempfile.TemporaryDirectory() as tmp, patch.object(holdout, "ROOT", Path(tmp)):
++            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
++                holdout.main(["--physics", "acceleration", "--seconds", "30", "--warmup", "5",
++                              "--seeds", "101-102", "--workers", "1"])
++            folder = Path(tmp) / "results"
++            with (folder / "runs_holdout-acceleration.csv").open(encoding="utf-8") as f:
++                rows = list(csv.DictReader(f))
++            self.assertEqual(len(rows), 8)
++            self.assertEqual({r["physics"] for r in rows}, {"acceleration"})
++            self.assertEqual({r["plan_id"] for r in rows},
++                             {p.plan_id for p in (batch_runs.make_plan(), *holdout.T45_PLANS)})
++            with (folder / "holdout_pairs_holdout-acceleration.csv").open(encoding="utf-8") as f:
++                pairs = list(csv.DictReader(f))
++            self.assertEqual(len(pairs), 18)
++            self.assertTrue(all(r["n"] == "2" for r in pairs))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/scripts/acceleration_webster.py b/scripts/acceleration_webster.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/acceleration_webster.py
+@@ -0,0 +1,70 @@
++"""B-2. Оценка стартовой потери на одной насыщенной прямой полосе.
++
++Из корня проекта запустите python -m scripts.acceleration_webster
++и повторите с --physics acceleration. Файлы holdout не используются.
++"""
++
++import argparse
++import math
++
++import scenario
++from batch_runs import DT, make_config
++from simulation import CHANGE, STOP, Car, Simulation
++
++
++def discharge_times(physics=None):
++    """Моменты въезда восьми машин из плотной очереди после включения зелёного."""
++    cfg = make_config(scenario.SEED, options={"physics": physics})
++    cfg.green = lambda side, lane, turn, t: side == "N"
++    sim = Simulation(cfg)
++    sim.next_arrival = dict.fromkeys(scenario.SIDES, math.inf)
++    if STOP - 7 * cfg.MIN_GAP < CHANGE:
++        raise ValueError("После точки выбора полосы не помещаются восемь машин")
++    queue = [
++        Car(i + 1, "N", "straight", 0.0, chosen=True, s=STOP - i * cfg.MIN_GAP)
++        for i in range(8)
++    ]
++    sim.cars = queue.copy()
++    sim.generated = len(queue)
++    times = []
++    for step in range(1, round(60 / DT) + 1):
++        sim.step(DT)
++        while queue[len(times)].stage != "approach":
++            times.append(step * DT)
++            if len(times) == len(queue):
++                return times
++    raise RuntimeError("За 60 с очередь не успела проехать стоп-линию")
++
++
++def estimate(physics=None):
++    times = discharge_times(physics)
++    # Четыре последних интервала задают темп установившегося потока.
++    h = (times[7] - times[3]) / 4
++    startup = (times[3] - times[0]) - 3 * h
++    lost = 2 * (scenario.CLEARANCE + startup)
++    # В исходной схеме на каждый манёвр выделена полоса. Критическая
++    # полоса фазы имеет наибольший спрос из двух встречных направлений.
++    rates = [
++        max(scenario.demand_scale * share / scenario.MEAN_ARRIVAL_SECONDS[side]
++            for side in phase for share in scenario.TURN_SHARES.values())
++        for phase in ("NS", "EW")
++    ]
++    y = sum(rates) * h
++    cycle = (1.5 * lost + 5) / (1 - y) if y < 1 else None
++    return times, h, startup, lost, y, cycle
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--physics", choices=["acceleration"], default=None)
++    args = parser.parse_args()
++    times, h, startup, lost, y, cycle = estimate(args.physics)
++    print("Режим", args.physics or "исходный")
++    print("Проезд стоп-линии, с", " ".join(f"{t:.2f}" for t in times))
++    print(f"h = {h:.2f} с, поток насыщения = {1/h:.3f} авт./с на полосу")
++    print(f"Потеря на старте фазы = {startup:.2f} с, L = {lost:.2f} с, Y = {y:.4f}")
++    print(f"C0 = {cycle:.2f} с" if cycle is not None else "При Y ≥ 1 формула неприменима")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/compare_acceleration.py b/scripts/compare_acceleration.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/compare_acceleration.py
+@@ -0,0 +1,58 @@
++"""Парные сравнения J по двум готовым сериям T-45 с одинаковым спросом."""
++
++import csv
++from pathlib import Path
++
++import scenario
++from batch_runs import make_plan
++from scripts.holdout import HOLDOUT_SEEDS, OBJECTIVE, ROOT, T, T45_PLANS, W
++from stats import differences, confidence_interval
++
++PLANS = (make_plan(), *T45_PLANS)
++
++
++def read_series(path: Path, physics):
++    runs = {plan.plan_id: {} for plan in PLANS}
++    generated = {}
++    with path.open(encoding="utf-8", newline="") as f:
++        for row in csv.DictReader(f):
++            plan_id, seed = row["plan_id"], int(row["seed"])
++            if (row["physics"] != physics or int(row["T"]) != T or int(row["W"]) != W
++                    or row["controller"] != "fixed" or row["phase_scheme"] != "two_phase"
++                    or row["peak_approach"] or float(row["demand_scale"]) != scenario.demand_scale):
++                raise ValueError(f"{path}: неверная конфигурация T-45")
++            if plan_id not in runs or seed in runs[plan_id]:
++                raise ValueError(f"{path}: неизвестный план или повтор {plan_id}, SEED {seed}")
++            runs[plan_id][seed] = float(row[OBJECTIVE])
++            count = int(row["generated"])
++            if generated.setdefault(seed, count) != count:
++                raise ValueError(f"{path}: разный входной спрос при SEED {seed}")
++    if any(set(group) != set(HOLDOUT_SEEDS) for group in runs.values()):
++        raise ValueError(f"{path}: ожидалось по одной строке на каждый план и SEED 901–930")
++    return [[runs[p.plan_id][s] for s in HOLDOUT_SEEDS] for p in PLANS], generated
++
++
++def interval(series):
++    ci = confidence_interval(series)
++    return f"{ci.mean:.0f} [{ci.low:.0f}; {ci.high:.0f}]"
++
++
++def main():
++    original, demand0 = read_series(ROOT / "results/runs_holdout.csv", "")
++    bonus, demand1 = read_series(ROOT / "results/runs_holdout-acceleration.csv", "acceleration")
++    if demand0 != demand1:
++        raise ValueError("Число прибывших на общих SEED различается")
++    print("J, маш·с. Среднее и 95% ДИ по 30 парным разностям.")
++    shifts = [differences(b, a) for a, b in zip(original, bonus)]
++    for i, plan in enumerate(PLANS):
++        print(plan.plan_id)
++        print("  С разгоном минус без разгона", interval(shifts[i]))
++        if i:
++            print("  Изменение разности с базовым", interval(differences(shifts[i], shifts[0])))
++        if i > 1:
++            print("  План минус BEST_PLAN без разгона", interval(differences(original[i], original[1])))
++            print("  План минус BEST_PLAN с разгоном", interval(differences(bonus[i], bonus[1])))
++
++
++if __name__ == "__main__":
++    main()
