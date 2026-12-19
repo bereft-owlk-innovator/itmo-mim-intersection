@@ -11,8 +11,11 @@ report/task4_preregistration.md, раздел 6, с учётом отклоне�
 
 Для бонусов повторите ту же проверку с другой физикой:
     uv run python -m scripts.holdout --physics NAME
-Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet` и `permissive_left`
+Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet`, `permissive_left` и `acceleration`
 (batch_runs.PHYSICS_VARIANTS), неизвестное имя завершает прогон ошибкой, а не молча идёт на исходной физике.
+
+Для acceleration по умолчанию зафиксированы три плана из раздела 5 отчёта.
+Можно явно передать --plans или заново выбрать планы по --grid-runs PATH.
 
 Результат: таблицы в Markdown на stdout (и в --markdown), results/runs_<tag>.csv,
 results/summary_<tag>.csv (парные поля — по J) и results/holdout_pairs_<tag>.csv.
@@ -28,6 +31,7 @@ from pathlib import Path
 import scenario
 from batch_runs import (
     _RUN_ONCE_RESULT_KEYS,
+    PHYSICS_VARIANTS,
     SUMMARY_COLUMNS,
     Plan,
     evaluate_grid,
@@ -47,6 +51,12 @@ SIDES = ("N", "E", "S", "W")
 OBJECTIVE = "accumulated_delay_machine_sec"
 BASE_CYCLE, BASE_SHARE = 42, 0.50
 TOP_N = 3
+# Фиксируем состав сравнения до запуска B-2, см. report/05-accelerated-search.md.
+T45_PLANS = (
+    Plan(30.0, 13.2, 10.8, 3.0),
+    Plan(30.0, 14.4, 9.6, 3.0),
+    Plan(30.0, 15.6, 8.4, 3.0),
+)
 PAIR_COLUMNS = (
     "plan_id", "paired_with_plan_id", "physics", "metric", "n",
     "mean", "std", "ci95_low", "ci95_high",
@@ -114,7 +124,7 @@ def build_parser():
         help="множитель спроса (scenario.py: demand_scale)",
     )
     p.add_argument(
-        "--physics", default=None, metavar="NAME",
+        "--physics", choices=PHYSICS_VARIANTS, default=None,
         help="вариант физических допущений для бонусов; по умолчанию — исходная физика",
     )
     p.add_argument(
@@ -125,7 +135,7 @@ def build_parser():
         "--base", type=parse_plan, default=None, metavar="C,NS,EW,CL",
         help="базовый план для парных разностей (по умолчанию scenario.py: 42/18/18/3)",
     )
-    p.add_argument("--grid-runs", type=Path, default=GRID_RUNS, help="прогоны перебора З4")
+    p.add_argument("--grid-runs", type=Path, help="CSV перебора З4 для повторного выбора планов")
     p.add_argument("--workers", type=int, default=None, help="число процессов (по умолчанию — ядра)")
     p.add_argument("--tag", default=None, help="суффикс файлов (holdout или holdout-<physics>)")
     p.add_argument("--markdown", type=Path, default=None, metavar="PATH", help="сохранить таблицы")
@@ -220,7 +230,12 @@ def main(argv=None):
         p.error("tag может содержать только буквы, цифры, '_', '.', '-'")
 
     base = a.base or make_plan()
-    plans = list(a.plans) if a.plans else pick_top_plans(a.grid_runs)
+    if a.plans:
+        plans = a.plans
+    elif a.physics == "acceleration" and a.grid_runs is None:
+        plans = T45_PLANS
+    else:
+        plans = pick_top_plans(a.grid_runs or GRID_RUNS)
     plans = [pl for pl in plans if pl != base]
     options = None if a.physics is None else {"physics": a.physics}
 

@@ -11,6 +11,9 @@ SEED = 7
 SPEED = 42.0
 MIN_GAP = 27.0
 
+# B-2, только --physics acceleration. Разгон 0 → 42 за 3 с.
+ACCELERATION = 14.0  # условные единицы расстояния / с²
+
 # 0: внутренняя полоса (налево), 1: средняя (прямо), 2: внешняя (направо).
 SIDES = "NESW"
 INITIAL_CONNECTIONS = [
