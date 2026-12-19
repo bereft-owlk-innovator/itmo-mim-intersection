@@ -145,15 +145,16 @@ class AccelerationChecks(unittest.TestCase):
         # Только короткая проверка записи файлов, вне holdout.
         with tempfile.TemporaryDirectory() as tmp, patch.object(holdout, "ROOT", Path(tmp)):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                holdout.main(["--physics", "acceleration", "--seconds", "30", "--warmup", "5",
+                holdout.main(["--plans", "30,13.2,10.8,3", "30,14.4,9.6,3", "30,15.6,8.4,3",
+                              "--physics", "acceleration", "--seconds", "30", "--warmup", "5",
                               "--seeds", "101-102", "--workers", "1"])
-            folder = Path(tmp) / "results"
+            folder = Path(tmp) / "results" / "recheck"
             with (folder / "runs_holdout-acceleration.csv").open(encoding="utf-8") as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 8)
             self.assertEqual({r["physics"] for r in rows}, {"acceleration"})
             self.assertEqual({r["plan_id"] for r in rows},
-                             {p.plan_id for p in (batch_runs.make_plan(), *holdout.T45_PLANS)})
+                             {p.plan_id for p in (batch_runs.make_plan(), *batch_runs.grid_plans([30], [0.55, 0.60, 0.65]))})
             with (folder / "holdout_pairs_holdout-acceleration.csv").open(encoding="utf-8") as f:
                 pairs = list(csv.DictReader(f))
             self.assertEqual(len(pairs), 18)

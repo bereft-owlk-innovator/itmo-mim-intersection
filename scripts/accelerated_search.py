@@ -1,15 +1,15 @@
 """T-44: ускоренный поиск плана (координатный спуск, золотое сечение) и сравнение с перебором.
 
 Постановка — report/task4_preregistration.md: J = среднее по SEED `accumulated_delay_machine_sec`,
-два ограничения допустимости, правило выбора с ДИ и разрешением ничьих. Поиск идёт по узлам
+минимальный зелёный 6 с, правило выбора с ДИ и разрешением ничьих. Поиск идёт по узлам
 сетки 10 × 9 (CYCLE × доля NS), SEED 201–210 те же, что у перебора, T = 3600, W = 300,
 `--demand-scale 0.95`. Число прогонов — число уникальных пар «план, SEED», запрошенных поиском.
 
 Запуск из корня репозитория:
-    uv run python -m scripts.accelerated_search [--workers N] [--grid-runs results/runs_grid-201-210.csv]
+    uv run python -m scripts.accelerated_search [--workers N] [--grid-runs results/recheck/grid.csv]
 
 Если файла перебора нет, перебор (900 прогонов) считается здесь же и сохраняется в этот файл.
-Результат: таблица в Markdown на stdout и results/search_t44.csv.
+Результат: таблица в Markdown на stdout и results/recheck/search_t44.csv.
 """
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import scenario
 from batch_runs import (
+    MIN_GREEN,
     GRID_CYCLES,
     GRID_SHARES,
     _RUN_ONCE_RESULT_KEYS,
@@ -34,11 +35,11 @@ START = (1, 4)  # CYCLE = 40, доля NS = 0,50 — ближайший к ба�
 BASE_CYCLE, BASE_SHARE = 42, 0.50
 SIDES = ("N", "E", "S", "W")
 ROOT = Path(__file__).resolve().parent.parent
-GRID_RUNS = ROOT / "results" / "runs_grid-201-210.csv"
-OUT = ROOT / "results" / "search_t44.csv"
+GRID_RUNS = ROOT / "results" / "recheck" / "grid.csv"
+OUT = GRID_RUNS.parent / "search_t44.csv"
 CSV_COLUMNS = (
     "method", "cycle", "ns_green", "ew_green", "share", "J_mean", "J_ci95_low",
-    "J_ci95_high", "feasible", "violation", "runs", "nodes", "grid_rank", "in_T_b",
+    "J_ci95_high", "feasible", "max_queue_gap", "runs", "nodes", "grid_rank", "in_T_b",
 )
 
 
@@ -55,13 +56,13 @@ class Node:
             - _mean(float(r[f"queue_mean_second_quarter_{s}"]) for r in rows)
             for s in SIDES
         ]
-        self.violation = max(gaps)  # v(plan) из раздела 6
-        self.feasible = self.violation <= 0  # MIN_GREEN проверяет сам Plan
+        self.max_queue_gap = max(gaps)  # v(plan) из раздела 6
+        self.feasible = min(plan.ns_green, plan.ew_green) >= MIN_GREEN
 
     @property
     def key(self):
-        """Порядок сравнения: допустимые по J, затем недопустимые по v (раздел 6, «Пустое P»)."""
-        return (0, self.J) if self.feasible else (1, self.violation, self.J)
+        """Отклонение 1. Сравниваем узлы по J."""
+        return self.J
 
     @property
     def distance(self):
@@ -80,11 +81,14 @@ def _node_plan(idx):
 class Evaluator:
     """Прогоняет узлы по требованию; считает уникальные пары «план, SEED»."""
 
-    def __init__(self, workers=None):
+    def __init__(self, workers=None, cache=None):
+        self.cache = cache
         self.workers = workers
         self.nodes = {}
 
     def __call__(self, idx):
+        if idx not in self.nodes and self.cache is not None:
+            self.nodes[idx] = self.cache[idx]
         if idx not in self.nodes:
             plan = _node_plan(idx)
             rows = evaluate_grid(
@@ -174,27 +178,50 @@ def select(nodes):
     return chosen, tie
 
 
-def load_grid(path, workers):
-    if not path.exists():
-        rows = evaluate_grid(
-            grid_plans(), SEEDS, T=T, W=W, demand_scale=DEMAND_SCALE, workers=workers
-        )
-        write_csv(path, _RUN_ONCE_RESULT_KEYS, rows)
-    else:
-        with path.open(encoding="utf-8", newline="") as f:
-            rows = list(csv.DictReader(f))
+def read_grid(path):
+    """Не смешиваем старые выгрузки с двойным масштабированием и новую серию."""
+    plans = {plan.plan_id: plan for plan in grid_plans()}
+    seen = set()
+    with path.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    for row in rows:
+        plan = plans.get(row["plan_id"])
+        key = row["plan_id"], int(row["seed"])
+        if (plan is None or key in seen or key[1] not in SEEDS
+                or not row.get("unfinished_at_T")
+                or (int(row["T"]), int(row["W"]), float(row["demand_scale"])) != (T, W, DEMAND_SCALE)
+                or row["phase_scheme"] != "two_phase" or row["controller"] != "fixed"
+                or row["physics"] or row["peak_enabled"] or row["peak_approach"]
+                or tuple(float(row[k]) for k in ("cycle", "ns_green", "ew_green", "clearance"))
+                != (plan.cycle, plan.ns_green, plan.ew_green, plan.clearance)
+                or not math.isfinite(float(row["accumulated_delay_machine_sec"]))):
+            raise ValueError(f"{path}: неверная конфигурация или повтор {key}. Пересчитайте сетку.")
+        seen.add(key)
+    if len(seen) != len(plans) * len(SEEDS):
+        raise ValueError(f"{path}: неполная сетка, нужны 90 планов на SEED 201–210")
+    return rows
+
+
+def load_grid(path):
     by_plan = {}
-    for r in rows:
+    for r in read_grid(path):
         by_plan.setdefault(r["plan_id"], []).append(r)
     nodes = {}
     for i, cycle in enumerate(GRID_CYCLES):
         for j, _ in enumerate(GRID_SHARES):
             plan = _node_plan((i, j))
-            plan_rows = by_plan[plan.plan_id]
-            if sorted(int(r["seed"]) for r in plan_rows) != sorted(SEEDS):
-                raise SystemExit(f"{path}: у плана {plan.plan_id} не те SEED")
-            nodes[(i, j)] = Node((i, j), plan, plan_rows)
+            nodes[(i, j)] = Node((i, j), plan, by_plan[plan.plan_id])
     return nodes
+
+
+def top_plans(nodes, count=3):
+    remaining = dict(nodes)
+    chosen = []
+    for _ in range(count):
+        node, _ = select(remaining.values())
+        chosen.append(node.plan)
+        del remaining[node.idx]
+    return chosen
 
 
 def _f(x, digits=2):
@@ -205,9 +232,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--grid-runs", type=Path, default=GRID_RUNS)
+    parser.add_argument("--reuse-grid", action="store_true",
+                        help="читать только запрошенные поиском узлы из готовой сетки")
     args = parser.parse_args(argv)
 
-    grid = load_grid(args.grid_runs, args.workers)
+    if not args.grid_runs.exists():
+        rows = evaluate_grid(grid_plans(), SEEDS, T=T, W=W, demand_scale=DEMAND_SCALE,
+                             workers=args.workers)
+        write_csv(args.grid_runs, _RUN_ONCE_RESULT_KEYS, rows)
+    grid = load_grid(args.grid_runs)
     ranking = sorted((n for n in grid.values() if n.feasible), key=lambda n: n.J)
     rank = {n.idx: k for k, n in enumerate(ranking, 1)}
     grid_choice, grid_tie = select(grid.values())
@@ -217,7 +250,7 @@ def main(argv=None):
         ("Координатный спуск (шаг по узлам)", coordinate_descent),
         ("Золотое сечение по CYCLE и доле", golden_coordinate_search),
     ):
-        ev = Evaluator(args.workers)
+        ev = Evaluator(args.workers, grid if args.reuse_grid else None)
         final = search(ev)
         chosen, _ = select(ev.nodes.values())
         # Живые прогоны обязаны совпасть с перебором (детерминизм SEED).
@@ -247,7 +280,7 @@ def main(argv=None):
                     (
                         name, p.cycle, p.ns_green, p.ew_green, node.share,
                         round(node.J, 3), round(node.ci.low, 3), round(node.ci.high, 3),
-                        node.feasible, round(node.violation, 4), runs, nodes,
+                        node.feasible, round(node.max_queue_gap, 4), runs, nodes,
                         rank.get(node.idx, ""), node.idx in grid_tie,
                     ),
                 )

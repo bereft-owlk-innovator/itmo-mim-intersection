@@ -71,6 +71,7 @@ _METRIC_KEYS = (
     "generated",
     "completed",
     "remaining",
+    "unfinished_at_T",
     "mean_queue_after_warmup",
     "max_queue_after_warmup",
     "final_queue",
@@ -324,22 +325,11 @@ def _config_for(seed, plan, demand_scale, options=None, phase_scheme=None):
     config.DEMAND_LOG_LIMIT = (
         None  # по умолчанию журнал хранит только 900 последних записей
     )
-    # Интервалы прибытия делит на demand_scale Simulation.interval.
     config.demand_scale = demand_scale
     options = options or {}
     unknown = options.keys() - set(PEAK_KEYS) - {"phase_scheme", "controller", "physics"}
     if unknown:
         raise ValueError(f"Неизвестные параметры прогона: {sorted(unknown)}")
-    if any(options.get(key) is not None for key in PEAK_KEYS):
-        approach, start, end, factor = (options.get(key) for key in PEAK_KEYS)
-        if approach not in tuple(SIDES) or not all(
-            isinstance(value, (int, float)) and math.isfinite(value)
-            for value in (start, end, factor)
-        ) or not (0 <= start < end and factor > 0):
-            raise ValueError("Для пика задайте въезд, 0 <= начало < конец и положительный множитель")
-        config.scale_arrival_interval = lambda side, t, interval: (
-            _scale_peak_interval(t, interval, start, end, factor) if side == approach else interval
-        )
     # demand_scale — множитель интенсивности, поэтому интервалы делятся на него.
     config.ARRIVALS = {
         side: (lambda rng, t=None, side=side, generate=generate: scale_interval(t, generate(rng), side, demand_scale, demand_peak_config))
@@ -480,20 +470,6 @@ def simulate(
             f"допустимо 'phase_scheme', {PEAK_KEYS}, controller и physics"
         )
 
-    '''
-    if options:
-        extra_keys = [k for k in options.keys() if k not in PEAK_KEYS]
-        if extra_keys:
-            raise ValueError(f"Параметры ({', '.join(extra_keys)}) options пока не поддерживаются: {sorted(options)}")
-    '''
-    if options is not None:
-        controller = options.get("controller", "fixed")
-        if controller not in ("fixed", "adaptive"):
-            raise ValueError(f"Неизвестный контроллер: {controller}")
-    else:
-        controller = "fixed"
-
-        
     _check_run_args(seed, T, W)
     T, W = int(T), int(W)
     config = _config_for(seed, plan, demand_scale, options, phase_scheme=options.get("phase_scheme"))
@@ -532,7 +508,7 @@ def simulate(
         T=T,
         W=W,
         demand_scale=demand_scale,
-        controller=controller,
+        controller=config.CONTROLLER,
         phase_scheme=config.PHASE_SCHEME,
         cycle=plan.cycle,
         clearance=plan.clearance,
@@ -541,6 +517,7 @@ def simulate(
         generated=generated,
         completed=completed,
         remaining=generated - completed,
+        unfinished_at_T=end.generated - end.completed,
         mean_queue_after_warmup=round(sum(observed_totals) / len(observed), 6),
         max_queue_after_warmup=max(observed_totals),
         final_queue=series[-1][1],
@@ -553,6 +530,7 @@ def simulate(
         ),
         flow_completed_per_hour=round(completed * 3600 / (T - W), 6),
         conflicts=conflicts,
+        pet_conflicts=end.pet_conflicts - start.pet_conflicts if sim.pet is not None else None,
         conflicts_per_100_completed=round(100 * conflicts / completed, 6)
         if completed
         else None,
@@ -793,13 +771,13 @@ def build_parser():
             "Показатели интервала наблюдения [W, T]: generated, completed, conflicts и задержка\n"
             "завершивших считаются с момента W (всё накопленное до W вычитается), потоки — на\n"
             "(T - W) секунд, очереди — по секундным отсчётам t = W..T. remaining = generated -\n"
-            "completed на этом интервале.\n\n"
+            "completed за интервал. unfinished_at_T — число машин в системе к T.\n\n"
             "Файлы (в results/, суффикс серии --tag, по умолчанию дата-время):\n"
             "  runs_<tag>.csv        одна строка на прогон (контракт: CONTRACT.md)\n"
             "  summary_<tag>.csv     одна строка на план: n, среднее, std, 95% ДИ Стьюдента\n"
             "  timeseries_<tag>.csv  с --timeseries: очередь каждую секунду, 0 < t <= T\n"
             "  demand_log_<tag>.csv  журнал входного спроса, блок «Launch i» на каждый SEED\n\n"
-            "SEED выбирайте из реестра в CONTRACT.md; 901-930 (holdout) до T-45 не использовать."
+            "SEED выбирайте из реестра в CONTRACT.md; 931-960 (holdout) до T-45 не использовать."
         ),
     )
     p.add_argument(

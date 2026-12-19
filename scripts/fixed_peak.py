@@ -3,8 +3,9 @@
 import argparse
 from pathlib import Path
 
-from batch_runs import Plan, TIMESERIES_COLUMNS, make_plan, simulate, write_csv
+from batch_runs import Plan, TIMESERIES_COLUMNS, simulate, write_csv
 from simulation import SIDES
+from scripts.holdout import pick_top_plans
 
 
 def main(argv=None):
@@ -15,11 +16,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     from matplotlib.figure import Figure
 
-    plan = Plan(*args.plan) if args.plan else make_plan()
-    plan_label = "Фиксированный план" if args.plan else "Базовый план (до T-45)"
+    plan = Plan(*args.plan) if args.plan else pick_top_plans(count=1)[0]
+    plan_label = "Фиксированный план" if args.plan else "Выбранный план З4"
     peak = {"peak_approach": "E", "peak_start": 1200, "peak_end": 2100, "peak_multiplier": 1.5}
     result = simulate(plan, args.seed, 3600, 300, options=peak, timeseries=True)
-    output = args.output or Path("results/t62_plan" if args.plan else "results/t62")
+    output = args.output or Path("results/t62_plan")
     csv_path = output.with_suffix(".csv")
     png_path = output.with_suffix(".png")
     write_csv(csv_path, TIMESERIES_COLUMNS, result.timeseries)

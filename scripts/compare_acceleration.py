@@ -5,14 +5,13 @@ from pathlib import Path
 
 import scenario
 from batch_runs import make_plan
-from scripts.holdout import HOLDOUT_SEEDS, OBJECTIVE, ROOT, T, T45_PLANS, W
+from scripts.holdout import HOLDOUT_SEEDS, OBJECTIVE, ROOT, T, W, pick_top_plans
 from stats import differences, confidence_interval
 
-PLANS = (make_plan(), *T45_PLANS)
 
 
-def read_series(path: Path, physics):
-    runs = {plan.plan_id: {} for plan in PLANS}
+def read_series(path: Path, physics, plans):
+    runs = {plan.plan_id: {} for plan in plans}
     generated = {}
     with path.open(encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
@@ -28,8 +27,8 @@ def read_series(path: Path, physics):
             if generated.setdefault(seed, count) != count:
                 raise ValueError(f"{path}: разный входной спрос при SEED {seed}")
     if any(set(group) != set(HOLDOUT_SEEDS) for group in runs.values()):
-        raise ValueError(f"{path}: ожидалось по одной строке на каждый план и SEED 901–930")
-    return [[runs[p.plan_id][s] for s in HOLDOUT_SEEDS] for p in PLANS], generated
+        raise ValueError(f"{path}: ожидалось по одной строке на каждый план и SEED 931–960")
+    return [[runs[p.plan_id][s] for s in HOLDOUT_SEEDS] for p in plans], generated
 
 
 def interval(series):
@@ -38,13 +37,14 @@ def interval(series):
 
 
 def main():
-    original, demand0 = read_series(ROOT / "results/runs_holdout.csv", "")
-    bonus, demand1 = read_series(ROOT / "results/runs_holdout-acceleration.csv", "acceleration")
+    plans = (make_plan(), *pick_top_plans())
+    original, demand0 = read_series(ROOT / "results/recheck/runs_holdout.csv", "", plans)
+    bonus, demand1 = read_series(ROOT / "results/recheck/runs_holdout-acceleration.csv", "acceleration", plans)
     if demand0 != demand1:
         raise ValueError("Число прибывших на общих SEED различается")
     print("J, маш·с. Среднее и 95% ДИ по 30 парным разностям.")
     shifts = [differences(b, a) for a, b in zip(original, bonus)]
-    for i, plan in enumerate(PLANS):
+    for i, plan in enumerate(plans):
         print(plan.plan_id)
         print("  С разгоном минус без разгона", interval(shifts[i]))
         if i:
