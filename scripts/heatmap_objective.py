@@ -15,7 +15,7 @@
     доля NS = 0.30..0.70 с шагом 0.05 от CYCLE - 2*CLEARANCE
 
 По умолчанию:
-    T = 3600 с, W = 300 с, 3 SEED на точку (201-203), demand_scale = 0.95.
+    T = 3600 с, W = 300 с, 10 SEED на точку (201-210), demand_scale = 0.95.
 """
 
 import argparse
@@ -35,11 +35,10 @@ sys.path.insert(0, str(ROOT))
 from batch_runs import (  # noqa: E402
     MIN_GREEN,
     evaluate,
-    evaluate_grid,
-    grid_plans,
     make_plan,
-    parse_seeds,
 )
+
+from scripts.accelerated_search import GRID_RUNS, SEEDS, T, W, DEMAND_SCALE, load_grid, top_plans
 
 SIDES = "NESW"
 
@@ -74,32 +73,6 @@ def plan_share(plan):
 def plan_is_admissible(plan):
     """Единственное ограничение — минимальный зелёный, уже проверяемый Plan."""
     return plan.ns_green >= MIN_GREEN and plan.ew_green >= MIN_GREEN
-
-
-def build_results(plans, rows):
-    by_plan = {}
-    for row in rows:
-        by_plan.setdefault(row["plan_id"], []).append(row)
-
-    results = []
-    for plan in plans:
-        plan_rows = by_plan.get(plan.plan_id, [])
-        agg = aggregate(plan_rows)
-        results.append(
-            {
-                "plan": plan,
-                "cycle": plan.cycle,
-                "share": round(plan_share(plan), 6),
-                "ns_green": plan.ns_green,
-                "ew_green": plan.ew_green,
-                "clearance": plan.clearance,
-                "objective": agg["accumulated_delay_machine_sec"],
-                "valid": plan_is_admissible(plan),
-                "agg": agg,
-                "rank": None,
-            }
-        )
-    return results
 
 
 def make_plot(results, base_plan, args, out_png, out_pdf):
@@ -154,10 +127,7 @@ def make_plot(results, base_plan, args, out_png, out_pdf):
         zorder=6,
     )
 
-    top = sorted(
-        [r for r in results if r["valid"] and r["objective"] is not None],
-        key=lambda r: r["objective"],
-    )[:3]
+    top = sorted((r for r in results if r["rank"]), key=lambda r: r["rank"])
 
     if top:
         ax.scatter(
@@ -167,7 +137,7 @@ def make_plot(results, base_plan, args, out_png, out_pdf):
             facecolors="none",
             edgecolors="red",
             linewidths=2.0,
-            label="топ-3",
+            label="выбраны для проверки",
             zorder=7,
         )
         for rank, r in enumerate(top, 1):
@@ -264,45 +234,27 @@ def write_csv(path, results, base_plan, base_agg, base_share, top):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--seconds", type=int, default=3600)
-    p.add_argument("--warmup", type=int, default=300)
-    p.add_argument("--seeds", default="201-203")
-    p.add_argument("--demand-scale", type=float, default=0.95)
+    p.add_argument("--grid-runs", type=Path, default=GRID_RUNS)
     p.add_argument("--workers", type=int, default=None)
     args = p.parse_args()
-
-    seeds = parse_seeds(args.seeds)
+    args.seconds, args.warmup, args.demand_scale = T, W, DEMAND_SCALE
+    args.seeds = f"{SEEDS[0]}-{SEEDS[-1]}"
+    nodes = load_grid(args.grid_runs)
+    ranks = {plan: i for i, plan in enumerate(top_plans(nodes), 1)}
+    results = [
+        dict(plan=n.plan, cycle=n.cycle, share=n.share, ns_green=n.plan.ns_green,
+             ew_green=n.plan.ew_green, clearance=n.plan.clearance, objective=n.J,
+             valid=n.feasible, rank=ranks.get(n.plan))
+        for n in nodes.values()
+    ]
     base_plan = make_plan()
-    plans = grid_plans(clearance=base_plan.clearance)
-
-    print(f"Планов в сетке: {len(plans)}")
-    print(f"SEED: {seeds}")
-    print(f"T={args.seconds}, W={args.warmup}, demand_scale={args.demand_scale}")
-    print(f"Ограничение: только MIN_GREEN={MIN_GREEN} с")
-
-    rows = evaluate_grid(
-        plans, seeds, T=args.seconds, W=args.warmup,
-        demand_scale=args.demand_scale, workers=args.workers,
-    )
-    base_rows = evaluate(
-        base_plan, seeds, T=args.seconds, W=args.warmup,
-        demand_scale=args.demand_scale, workers=args.workers,
-    )
-
-    results = build_results(plans, rows)
-
-    valid = sorted(
-        [r for r in results if r["valid"] and r["objective"] is not None],
-        key=lambda r: r["objective"],
-    )
-    for rank, r in enumerate(valid[:3], 1):
-        r["rank"] = rank
-
+    base_rows = evaluate(base_plan, SEEDS, T=T, W=W, demand_scale=DEMAND_SCALE,
+                         workers=args.workers)
     base_agg = aggregate(base_rows)
 
-    out_png = ROOT / "report" / "fig" / "heatmap_objective_cycle_share.png"
-    out_pdf = ROOT / "report" / "fig" / "heatmap_objective_cycle_share.pdf"
-    out_csv = ROOT / "results" / "heatmap_grid.csv"
+    out_png = GRID_RUNS.parent / "heatmap_objective_cycle_share.png"
+    out_pdf = GRID_RUNS.parent / "heatmap_objective_cycle_share.pdf"
+    out_csv = GRID_RUNS.parent / "heatmap_grid.csv"
 
     top, base_share = make_plot(results, base_plan, args, out_png, out_pdf)
     write_csv(out_csv, results, base_plan, base_agg, base_share, top)
@@ -323,7 +275,7 @@ def main():
         f"допустим={plan_is_admissible(base_plan)}"
     )
 
-    print("\nТоп-3 допустимых планов:")
+    print("\nТри плана по правилу выбора:")
     for r in top:
         print(
             f"  {r['rank']}. CYCLE={r['cycle']}, NS_GREEN={r['ns_green']}, "

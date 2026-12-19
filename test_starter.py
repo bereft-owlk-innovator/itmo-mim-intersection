@@ -38,7 +38,7 @@ class StarterChecks(unittest.TestCase):
             run_id plan_id seed T W demand_scale phase_scheme controller
             peak_enabled peak_approach peak_start peak_end peak_multiplier physics
             cycle clearance ns_green ew_green
-            generated completed remaining mean_queue_after_warmup
+            generated completed remaining unfinished_at_T mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
             flow_completed_per_hour conflicts conflicts_per_100_completed
             accumulated_delay_machine_sec
@@ -63,7 +63,7 @@ class StarterChecks(unittest.TestCase):
         self.assertEqual(result["controller"], "fixed")
         implemented = """controller run_id plan_id seed T W demand_scale phase_scheme
             cycle clearance ns_green ew_green generated 
-            completed remaining mean_queue_after_warmup
+            completed remaining unfinished_at_T mean_queue_after_warmup
             max_queue_after_warmup final_queue delay_completed_sec
             accumulated_delay_machine_sec
             mean_queue_N mean_queue_E mean_queue_S mean_queue_W
@@ -634,8 +634,14 @@ class HoldoutChecks(unittest.TestCase):
         for plan in grid_plans():
             level = 100 if plan == far else 101 if plan == near else 1000
             rows += [
-                {"plan_id": plan.plan_id, "accumulated_delay_machine_sec": level + d}
-                for d in (-1, 0, 1)
+                dict(plan_id=plan.plan_id, cycle=plan.cycle, ns_green=plan.ns_green,
+                     ew_green=plan.ew_green, clearance=3, T=3600, W=300, demand_scale=0.95,
+                     seed=seed, controller="fixed", phase_scheme="two_phase", physics="",
+                     peak_enabled="", peak_approach="", unfinished_at_T=10,
+                     accumulated_delay_machine_sec=level + (seed - 205),
+                     **{f"queue_mean_{q}_quarter_{side}": int(q == "last")
+                        for q in ("second", "last") for side in "NESW"})
+                for seed in range(201, 211)
             ]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "grid.csv"
@@ -644,6 +650,13 @@ class HoldoutChecks(unittest.TestCase):
                 writer.writeheader()
                 writer.writerows(rows)
             top = holdout.pick_top_plans(path)
+            for field, value in (("seed", 202), ("unfinished_at_T", ""),
+                                 ("demand_scale", 0.9025), ("physics", "pet")):
+                with self.subTest(field=field):
+                    changed = dict(rows[0], **{field: value})
+                    batch_runs.write_csv(path, rows[0], [changed, *rows[1:]])
+                    with self.assertRaises(ValueError):
+                        holdout.pick_top_plans(path)
         # ДИ far и near пересекаются: побеждает ближайший к базовому; далее — узел (40; 0,50).
         self.assertEqual(top[:2], [near, far])
         self.assertEqual((top[2].cycle, top[2].ns_green), (40, 17))

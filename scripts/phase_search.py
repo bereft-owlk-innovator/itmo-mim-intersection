@@ -11,12 +11,12 @@ from functools import lru_cache
 from batch_runs import GRID_CYCLES, GRID_SHARES, grid_plans, make_plan, simulate, write_csv
 from scenario import four_phase_timings
 from scripts.accelerated_search import Node, select
+from scripts.holdout import pick_top_plans
 from stats import confidence_interval
 
 T, W, SCALE = 3600, 300, 0.95
 SEARCH_SEEDS = range(301, 311)
 CHECK_SEEDS = range(311, 321)
-BEST_PLAN = make_plan(30, 13.2, 10.8, 3)
 FOUR, TWO = "four_phase", "two_phase"
 METRICS = (
     "accumulated_delay_machine_sec", "delay_completed_sec", "mean_queue_after_warmup", "max_queue_after_warmup",
@@ -135,10 +135,8 @@ def fit(pool, out, resume=False):
         for idx in pending:
             group = [cached[idx, seed] for seed in SEARCH_SEEDS]
             node = Node(idx, plans[idx], group)
-            # T-41, отклонение 1: рост очереди только диагностический показатель.
-            node.feasible = True
             nodes[idx] = node
-            print(f"fit {node.cycle:g} {node.share:.2f}: J={node.J:.2f}, v={node.violation:.4f}", flush=True)
+            print(f"fit {node.cycle:g} {node.share:.2f}: J={node.J:.2f}, v={node.max_queue_gap:.4f}", flush=True)
 
     cur = (1, 4)
     evaluate([cur])
@@ -163,7 +161,7 @@ def fit(pool, out, resume=False):
         dict(
             cycle=n.cycle, share=n.share, green_ns=timings(n.plan)[0][2] - timings(n.plan)[0][1],
             green_ew=timings(n.plan)[1][2] - timings(n.plan)[1][1],
-            J_mean=n.J, J_low=n.ci.low, J_high=n.ci.high, max_queue_gap=n.violation,
+            J_mean=n.J, J_low=n.ci.low, J_high=n.ci.high, max_queue_gap=n.max_queue_gap,
             overlaps_best_ci=n.idx in tie, min_J=n is best, selected=n is chosen,
         )
         for n in nodes.values()
@@ -173,11 +171,11 @@ def fit(pool, out, resume=False):
     return chosen.plan
 
 
-def compare(pool, out, selected):
+def compare(pool, out, selected, best_plan):
     tasks = [
         (plan, seed, scheme, True)
         for seed in CHECK_SEEDS
-        for plan, scheme in ((BEST_PLAN, TWO), (selected, FOUR))
+        for plan, scheme in ((best_plan, TWO), (selected, FOUR))
     ]
     rows = list(pool.map(run, tasks))
     pairs = list(zip(rows[::2], rows[1::2]))
@@ -200,6 +198,11 @@ def compare(pool, out, selected):
                      mean=ci.mean, ci95_low=ci.low, ci95_high=ci.high)
             )
     atomic_csv(out / "comparison_summary.csv", summary)
+    schedule = []
+    for side, start, end in timings(selected):
+        schedule.append(dict(start=start, end=end, green=side))
+        schedule.append(dict(start=end, end=end + selected.clearance, green="all_red"))
+    atomic_csv(out / "schedule.csv", schedule)
     return summary
 
 
@@ -227,6 +230,7 @@ def main():
         parser.error("--workers must be positive")
     if args.compare_plan and args.resume:
         parser.error("--compare-plan and --resume are mutually exclusive")
+    best_plan = pick_top_plans(count=1)[0]
     args.out.mkdir(parents=True, exist_ok=True)
     if args.compare_plan and (args.out / "search_runs.csv").exists():
         parser.error("для отдельного сравнения укажите другой --out")
@@ -243,7 +247,7 @@ def main():
             timings(selected)
         else:
             selected = fit(pool, args.out, resume=args.resume)
-        summary = compare(pool, args.out, selected)
+        compare(pool, args.out, selected, best_plan)
 
 
 if __name__ == "__main__":

@@ -6,3 +6,8 @@ results/*
 connections.json
 .DS_Store
 results/results*
+
+# Исправленные результаты. Большие временные журналы остаются вне Git.
+!results/recheck/
+!results/recheck/**
+results/recheck/**/*.tmp

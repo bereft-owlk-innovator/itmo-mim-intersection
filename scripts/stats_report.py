@@ -6,14 +6,14 @@
 Запуск из корня репозитория:
     uv run python -m scripts.stats_report [--workers N]
 
-Результат: таблицы в Markdown на stdout и results/stats_t33.csv.
+Результат: таблицы в Markdown на stdout и results/recheck/stats_t33.csv.
 """
 
 import argparse
 import csv
 from pathlib import Path
 
-from batch_runs import Plan, evaluate
+from batch_runs import Plan, evaluate, write_csv
 from stats import confidence_interval, metric_values, paired_metric_interval
 
 BASE = Plan(cycle=42, ns_green=18, ew_green=18, clearance=3)
@@ -22,6 +22,7 @@ SEEDS = range(101, 111)
 T, W = 3600, 300
 
 METRICS = (
+    ("accumulated_delay_machine_sec", "Накопленная задержка, маш·с", 2),
     ("generated", "Появилось автомобилей", 1),
     ("completed", "Завершили поездку", 1),
     ("mean_queue_after_warmup", "Средняя суммарная очередь", 2),
@@ -32,7 +33,7 @@ METRICS = (
     ("conflicts_per_100_completed", "Конфликты на 100 завершивших", 2),
 )
 CSV_COLUMNS = ("table", "metric", "n", "mean", "std", "ci95_low", "ci95_high")
-OUT = Path(__file__).resolve().parent.parent / "results" / "stats_t33.csv"
+OUT = Path(__file__).resolve().parent.parent / "results" / "recheck" / "stats_t33.csv"
 
 
 def _fmt(x, digits):
@@ -54,6 +55,7 @@ def main(argv=None):
     rows_a = evaluate(BASE, SEEDS, T=T, W=W, workers=args.workers)
     rows_b = evaluate(PLAN_B, SEEDS, T=T, W=W, workers=args.workers)
 
+    write_csv(OUT.with_name("runs_t33.csv"), rows_a[0], rows_a + rows_b)
     base, diff, csv_rows = [], [], []
     for key, title, digits in METRICS:
         ci = confidence_interval(metric_values(rows_a, key))

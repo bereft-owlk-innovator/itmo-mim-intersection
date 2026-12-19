@@ -1,6 +1,6 @@
-"""T-45: отложенная проверка базового плана и трёх лучших планов З4 на holdout SEED 901–930.
+"""T-45: отложенная проверка базового плана и трёх лучших планов З4 на holdout SEED 931–960.
 
-Три плана выбираются из полного перебора (results/runs_grid-201-210.csv) по правилу
+Три плана выбираются из полного перебора (results/recheck/grid.csv) по правилу
 report/task4_preregistration.md, раздел 6, с учётом отклонения 1 (допустимы все планы сетки):
 лучший по J, множество T(b) неотличимых по 95% ДИ, ничья — расстояние до базового плана;
 выбранный план удаляется, и правило применяется ещё дважды. Базовый план проверяется
@@ -14,16 +14,14 @@ report/task4_preregistration.md, раздел 6, с учётом отклоне�
 Значение уходит в `options["physics"]` и в столбец `physics`; допустимы `pet`, `permissive_left` и `acceleration`
 (batch_runs.PHYSICS_VARIANTS), неизвестное имя завершает прогон ошибкой, а не молча идёт на исходной физике.
 
-Для acceleration по умолчанию зафиксированы три плана из раздела 5 отчёта.
+Все режимы используют одну исправленную сетку.
 Можно явно передать --plans или заново выбрать планы по --grid-runs PATH.
 
-Результат: таблицы в Markdown на stdout (и в --markdown), results/runs_<tag>.csv,
-results/summary_<tag>.csv (парные поля — по J) и results/holdout_pairs_<tag>.csv.
+Результат: таблицы в Markdown на stdout (и в --markdown), results/recheck/runs_<tag>.csv,
+results/recheck/summary_<tag>.csv (парные поля — по J) и results/recheck/holdout_pairs_<tag>.csv.
 """
 
 import argparse
-import csv
-import math
 import re
 import sys
 from pathlib import Path
@@ -35,28 +33,20 @@ from batch_runs import (
     SUMMARY_COLUMNS,
     Plan,
     evaluate_grid,
-    grid_plans,
     make_plan,
     parse_seeds,
     summarize,
     write_csv,
 )
+from scripts.accelerated_search import GRID_RUNS, load_grid, top_plans
 from stats import confidence_interval, paired_metric_interval
 
 ROOT = Path(__file__).resolve().parent.parent
-GRID_RUNS = ROOT / "results" / "runs_grid-201-210.csv"
-HOLDOUT_SEEDS = tuple(range(901, 931))
+
+HOLDOUT_SEEDS = tuple(range(931, 961))
 T, W = 3600, 300
 SIDES = ("N", "E", "S", "W")
 OBJECTIVE = "accumulated_delay_machine_sec"
-BASE_CYCLE, BASE_SHARE = 42, 0.50
-TOP_N = 3
-# Фиксируем состав сравнения до запуска B-2, см. report/05-accelerated-search.md.
-T45_PLANS = (
-    Plan(30.0, 13.2, 10.8, 3.0),
-    Plan(30.0, 14.4, 9.6, 3.0),
-    Plan(30.0, 15.6, 8.4, 3.0),
-)
 PAIR_COLUMNS = (
     "plan_id", "paired_with_plan_id", "physics", "metric", "n",
     "mean", "std", "ci95_low", "ci95_high",
@@ -71,32 +61,8 @@ def _interval(ci, digits):
     return f"{_f(ci.mean, digits)} [{_f(ci.low, digits)}; {_f(ci.high, digits)}]"
 
 
-def _distance(plan):
-    share = plan.ns_green / (plan.cycle - 2 * plan.clearance)
-    return math.hypot((plan.cycle - BASE_CYCLE) / 10, (share - BASE_SHARE) / 0.05)
-
-
-def pick_top_plans(grid_runs, count=TOP_N):
-    """Раздел 6 предрегистрации: `count` раз «лучший по J → T(b) → ничья» с удалением выбранного."""
-    with Path(grid_runs).open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(f))
-    by_plan = {}
-    for r in rows:
-        by_plan.setdefault(r["plan_id"], []).append(float(r[OBJECTIVE]))
-    candidates = []
-    for plan in grid_plans():
-        values = by_plan.get(plan.plan_id)
-        if not values:
-            raise SystemExit(f"{grid_runs}: нет прогонов плана {plan.plan_id}")
-        candidates.append((plan, confidence_interval(values)))
-    chosen = []
-    for _ in range(count):
-        best = min(candidates, key=lambda c: c[1].mean)[1]
-        tie = [c for c in candidates if c[1].low <= best.high and best.low <= c[1].high]
-        pick = min(tie, key=lambda c: (_distance(c[0]), c[0].cycle, c[1].mean, c[0].ns_green))
-        chosen.append(pick[0])
-        candidates.remove(pick)
-    return chosen
+def pick_top_plans(grid_runs=GRID_RUNS, count=3):
+    return top_plans(load_grid(Path(grid_runs)), count)
 
 
 def parse_plan(text):
@@ -115,7 +81,7 @@ def build_parser():
     )
     p.add_argument(
         "--seeds", type=parse_seeds, default=list(HOLDOUT_SEEDS), metavar="SEED",
-        help="SEED (по умолчанию holdout 901-930; другие значения — только для отладки)",
+        help="SEED (по умолчанию holdout 931-960; другие значения — только для отладки)",
     )
     p.add_argument("--seconds", type=int, default=T, help=f"горизонт T, с ({T})")
     p.add_argument("--warmup", type=int, default=W, help=f"прогрев W, с ({W})")
@@ -154,6 +120,8 @@ def build_tables(base, plans, grouped):
     metrics = [("J", OBJECTIVE, 0)]
     metrics += [(f"очередь {s}", f"mean_queue_{s}", 2) for s in SIDES]
     metrics += [("конфликты", "conflicts", 1)]
+    if grouped[base.plan_id][0]["physics"] == "pet":
+        metrics.append(("PET < 1 с", "pet_conflicts", 1))
     ordered = [base, *plans]
     levels = [
         "| План | " + " | ".join(label for label, _, _ in metrics) + " |",
@@ -232,8 +200,6 @@ def main(argv=None):
     base = a.base or make_plan()
     if a.plans:
         plans = a.plans
-    elif a.physics == "acceleration" and a.grid_runs is None:
-        plans = T45_PLANS
     else:
         plans = pick_top_plans(a.grid_runs or GRID_RUNS)
     plans = [pl for pl in plans if pl != base]
@@ -261,9 +227,9 @@ def main(argv=None):
     summary = summarize(rows)
     fill_summary(summary, base, grouped)
 
-    runs_path = ROOT / "results" / f"runs_{tag}.csv"
-    summary_path = ROOT / "results" / f"summary_{tag}.csv"
-    pairs_path = ROOT / "results" / f"holdout_pairs_{tag}.csv"
+    runs_path = ROOT / "results" / "recheck" / f"runs_{tag}.csv"
+    summary_path = ROOT / "results" / "recheck" / f"summary_{tag}.csv"
+    pairs_path = ROOT / "results" / "recheck" / f"holdout_pairs_{tag}.csv"
     write_csv(runs_path, _RUN_ONCE_RESULT_KEYS, rows)
     write_csv(summary_path, SUMMARY_COLUMNS, summary)
     write_csv(pairs_path, PAIR_COLUMNS, pair_rows)

@@ -23,4 +23,4 @@ jobs:
         run: uv sync --locked
 
       - name: Run tests
-        run: uv run python -m unittest test_starter.py
+        run: uv run python -m unittest discover -v
